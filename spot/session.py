@@ -7,6 +7,7 @@ import re
 import time
 
 from .agent import Agent, AgentUnavailable, build_instructions, build_tools
+from .live import LiveAgent
 from .shop import REWARDS, Cart, OrderError, clean_name, clean_phone, money, named_in, picture
 
 log = logging.getLogger("spot")
@@ -57,10 +58,11 @@ EDITS = set(MESSAGES) - {"offer", "voice_ready", "call_failed", "stop", "retry",
 
 
 class Session:
-    def __init__(self, shop, http, key, base_url, send, log_path, ask_after, end_after, tick):
+    def __init__(self, shop, http, key, base_url, send, log_path, ask_after, end_after, tick, live=False):
         self.shop, self.http, self.key, self.base_url = shop, http, key, base_url
         self._send, self.log_path = send, log_path
         self.ask_after, self.end_after, self.tick = ask_after, end_after, tick
+        self.live = live  # make voice calls with GPT-Live
         self.cart = Cart(shop)
         self.version = 0  # goes up when the order changes, so a stale click can't place it
         self.view = "start"  # start, order, menu, member, points, confirm, placed
@@ -193,11 +195,16 @@ class Session:
     def _active(self):
         self.last_activity, self.asked_at = time.monotonic(), None
 
-    async def started_talking(self, item_id):
+    def answered(self):
+        self._active()
+        self.cart.heard_customer()
+
+    async def started_talking(self, item_id, answers=True):
         # ponytail: any sound counts as an answer to the read-back, so a cough does too. The model still
         # has to hear a yes. Wait for a non-empty transcript here if it ever places without one.
         self._active()
-        self.cart.heard_customer()
+        if answers:
+            self.answered()
         await self._line(item_id, "Customer", "")
 
     async def heard(self, item_id, text):
@@ -438,7 +445,8 @@ class Session:
             await self._end_agent()
             self.mode = "connecting"
             await self.push()
-            agent = Agent(self.http, self.key, self.base_url, self)
+            kind = LiveAgent if self.live and sdp is not None else Agent
+            agent = kind(self.http, self.key, self.base_url, self)
             recent = [h for h in self.history if h["text"]][-HISTORY:]
             step = self._step() if self._mid_step() else ""
             setup = build_instructions(self.shop, self.cart.summary(), recent, step), build_tools(self.shop)
@@ -491,7 +499,7 @@ class Session:
             elif self.asked_at is None and now - self.last_activity > self.ask_after:
                 self.asked_at = now
                 if not self.cart.placed:
-                    await self.agent.note("The customer has gone quiet. Ask if they are still there.", True)
+                    await self.agent.say("The customer has gone quiet. Ask if they are still there.")
             elif self.asked_at and now - self.asked_at > self.end_after:
                 await self._end_agent(
                     ""
@@ -548,17 +556,16 @@ class Session:
         if self.agent and self.mode == "voice" and not self.greeted:  # audio can reconnect mid-call
             self.greeted = True
             said = any(h["text"] for h in self.history)
-            await self.agent.note(
-                "The customer can hear you now. "
-                + (
-                    f"Carry on from here: {self._step()}"
-                    if self._mid_step()
-                    else "Pick up where you left off, in one sentence."
+            if self._mid_step():
+                await self.agent.note(
+                    f"The customer can hear you now. Carry on from here: {self._step()}", True
+                )
+            else:
+                await self.agent.say(
+                    "The customer can hear you now. Pick up where you left off, in one sentence."
                     if said
-                    else "Say: Hi, welcome to Spot Cafe! What can I get you?"
-                ),
-                True,
-            )
+                    else "The customer can hear you now. Say: Hi, welcome to Spot Cafe! What can I get you?"
+                )
 
     async def _on_stop(self):
         await self._end_agent()

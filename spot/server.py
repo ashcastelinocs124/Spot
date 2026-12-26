@@ -37,7 +37,14 @@ async def security_headers(request, response):
 
 
 def make_app(
-    data_dir, key, base_url="https://api.openai.com", ask_after=60, end_after=30, tick=1, demo=False
+    data_dir,
+    key,
+    base_url="https://api.openai.com",
+    ask_after=60,
+    end_after=30,
+    tick=1,
+    demo=False,
+    live=False,
 ):
     data_dir.mkdir(parents=True, exist_ok=True)
     shop = Shop(data_dir / "spot.db", HERE / "menu.json")
@@ -81,6 +88,7 @@ def make_app(
             ask_after,
             end_after,
             tick,
+            live,
         )
         pages[ws] = session
         try:

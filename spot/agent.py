@@ -243,8 +243,8 @@ class Agent:
         if not self.has_key:
             raise AgentUnavailable("OPENAI_API_KEY is not set.")
 
-    async def _attach(self, params):
-        url = self.base.replace("http", "ws", 1) + "/v1/realtime"
+    async def _attach(self, params, path="/v1/realtime"):
+        url = self.base.replace("http", "ws", 1) + path
         try:
             self.ws = await self.http.ws_connect(
                 url, params=params, headers=self.headers, heartbeat=20, max_msg_size=0
@@ -359,6 +359,10 @@ class Agent:
 
     async def note(self, text, respond=False):
         await self._message("system", text, respond)
+
+    async def say(self, text):
+        """Have Spot say something that needs no tools."""
+        await self.note(text, True)
 
     async def _hang_up(self):
         # Best effort: the page closing its side is what really ends the call.

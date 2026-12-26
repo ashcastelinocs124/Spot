@@ -359,7 +359,7 @@ class Cart:
         item = self.shop.find(item_name)
         if item["sold_out"]:
             raise OrderError(f"{item['name']} is sold out.")
-        wanted = {_key(g): _key(c) for g, c in options.items()}
+        wanted = {_key(g): _key(c) for g, c in options.items() if _key(c) != "none"}
         groups = {_key(g): g for g in item["options"]}
         for group in wanted:
             if group not in groups:
@@ -368,7 +368,7 @@ class Cart:
         for key, group in groups.items():
             option = item["options"][group]
             names = ", ".join(c["name"] for c in option["choices"])
-            if key not in wanted or (wanted[key] == "none" and not option["required"]):
+            if key not in wanted:
                 if option["required"]:
                     missing.append(f"{group} ({names})")
                 continue

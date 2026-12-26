@@ -49,7 +49,12 @@ def main():
     base_url = (
         os.environ.get("OPENAI_BASE_URL", "https://api.openai.com").removesuffix("/").removesuffix("/v1")
     )
-    web.run_app(make_app(data, key, base_url, demo=demo), host="127.0.0.1", port=port, print=None)
+    web.run_app(
+        make_app(data, key, base_url, demo=demo, live="--live" in sys.argv[1:]),
+        host="127.0.0.1",
+        port=port,
+        print=None,
+    )
 
 
 if __name__ == "__main__":

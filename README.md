@@ -65,6 +65,13 @@ orders aren't touched.
 
 Set `PORT` in `.env` to use a different port.
 
+## Try the newer voice
+
+`uv run python -m spot --live` makes voice calls with `gpt-live-1.2` instead of `gpt-realtime-2.1`. It can
+listen while it speaks. It only handles the talking: it passes each request to a second model, `gpt-6-luna`,
+which picks what to do. The Spot server still runs every step and checks every rule. Typing without a voice call
+uses `gpt-realtime-2.1` either way.
+
 ## Change the menu
 
 Edit `spot/menu.json`, then restart Spot. Prices are in cents. Set `"sold_out": true` to stop an item being
@@ -81,11 +88,12 @@ The starter menu, including its allergens, is made up.
 - `uv run python -m unittest` tests the rules and the server. It doesn't use OpenAI.
 - `uv run python -m evals.phrases` tries 40 phrases on the real model, which costs a little. It passes at 27 of
   the 30 ordering phrases and 9 of the 10 loyalty phrases, with no order placed or points used without a yes.
+  It uses typed text, so it doesn't test `--live`.
 
 ## Cost and privacy
 
-Voice costs roughly $0.10 a minute, estimated from OpenAI's token prices in December 2026. Spot turns
-off the microphone when an order is placed and ends the call after saying the order number. It also ends a call
+Voice costs roughly $0.10 a minute, estimated from OpenAI's token prices in December 2026. With `--live` it's
+$0.05 a minute, plus a little for the second model. Spot turns off the microphone when an order is placed and ends the call after saying the order number. It also ends a call
 after about 90 seconds of silence.
 
 Customers' audio, and anything typed in the order box, go to OpenAI. A phone number typed in the loyalty form
