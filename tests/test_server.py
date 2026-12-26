@@ -114,6 +114,27 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         log = (Path(self.dir.name) / "conversations.log").read_text()
         self.assertIn('"show_menu"', log)
 
+    async def test_menu_puts_what_spot_names_first(self):
+        await self.start_voice()
+        await self.fake.send("response.output_audio_transcript.done", item_id="s0", transcript="A cold brew?")
+        await self.tool("c1", "show_menu", {"section": "drinks"})
+        self.assertEqual(self.state["menu"]["named"], [])
+        for text in (
+            "The iced caramel latte is sold out, but ",
+            "the iced latte",
+            " or cold brew, not a muffin",
+        ):
+            await self.fake.send("response.output_audio_transcript.delta", item_id="s1", delta=text)
+        await self.until(lambda: self.state["menu"]["named"] == ["Iced latte", "Cold brew"])
+        await self.fake.send("response.output_audio_transcript.done", item_id="s2", transcript="Which one?")
+        await self.until(lambda: any(e.get("text") == "Which one?" for e in self.seen))
+        self.assertEqual(self.state["menu"]["named"], ["Iced latte", "Cold brew"])
+        path = self.state["menu"]["items"][0]["picture"]
+        self.assertEqual((await self.client.get(path)).content_type, "image/jpeg")
+        await self.tell("menu", section="food")
+        await self.until(lambda: self.state["menu"]["section"] == "food")
+        self.assertEqual(self.state["menu"]["named"], [])
+
     async def test_bad_tool_calls_are_answered_not_fatal(self):
         await self.start_voice()
         self.assertIn("error", await self.tool("c1", "no_such_tool", {}))

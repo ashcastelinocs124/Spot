@@ -50,6 +50,24 @@ form > * + label { margin-top: .85rem; }
 .items .detail { grid-column: 1; color: var(--soft); }
 .items .price { text-align: right; }
 .items .row { grid-column: 1 / -1; margin-top: .5rem; }
+.customer:has(#view-menu:not([hidden])) { max-width: 56rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 1rem; }
+.cards.big { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.cards.small { grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
+#menu-items h2 { margin: 0 0 .6rem; }
+#menu-items ul + h2 { margin-top: 1.4rem; }
+.cards li { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.cards.big li { border: 3px solid var(--green); max-width: 32rem; }
+.cards img { display: block; width: 100%; height: 8.5rem; object-fit: cover; background: var(--page); }
+.cards.big img { height: 13rem; }
+.cards.small img { height: 6rem; }
+.cards .out img { filter: grayscale(1); opacity: .6; }
+.cards div { padding: .7rem .75rem 0; flex: 1; }
+.cards span { display: block; overflow-wrap: anywhere; }
+.cards .name, .cards .price { font-weight: 700; line-height: 1.35; }
+.cards.big .name, .cards.big .price { font-size: 1.25rem; }
+.cards .detail { color: var(--soft); font-size: .95rem; }
+.cards button, .cards strong { margin: .75rem; }
 .price, .total { font-variant-numeric: tabular-nums; }
 .total { display: flex; justify-content: space-between; gap: 1rem; font-size: 1.4rem; font-weight: 800; padding: 1rem 0; }
 .type { display: flex; gap: .6rem; align-items: end; flex-wrap: wrap; }
@@ -64,4 +82,4 @@ form > * + label { margin-top: .85rem; }
 .queue .items .name { font-size: 1.1rem; }
 .queue .panel > button { width: 100%; margin-top: 1rem; }
 .done { min-height: 3.4rem; margin-bottom: 1rem; }
-@media (max-width: 40rem) { main { padding: .75rem; } .say { font-size: 1.35rem; } }
+@media (max-width: 40rem) { .cards, .cards.small { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; } main { padding: .75rem; } .say { font-size: 1.35rem; } }

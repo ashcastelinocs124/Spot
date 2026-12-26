@@ -7,7 +7,7 @@ import re
 import time
 
 from .agent import Agent, AgentUnavailable, build_instructions, build_tools
-from .shop import REWARDS, Cart, OrderError, clean_name, clean_phone, money
+from .shop import REWARDS, Cart, OrderError, clean_name, clean_phone, money, named_in, picture
 
 log = logging.getLogger("spot")
 DROPPED = "The call dropped. Your order is still here."
@@ -63,7 +63,8 @@ class Session:
         self.cart = Cart(shop)
         self.version = 0  # goes up when the order changes, so a stale click can't place it
         self.view = "start"  # start, order, menu, member, points, confirm, placed
-        self.menu = {"section": "both", "tags": []}
+        self.menu = {"section": "both", "tags": [], "named": []}  # named: items Spot just talked about
+        self.saying = (None, "")  # the line Spot is part way through: id, text
         self.mode = "idle"  # idle, connecting, voice, text
         self.offline = not key
         self.notice = COUNTER if self.offline else ""
@@ -114,7 +115,8 @@ class Session:
                             )
                             else ""
                         )
-                        + money(i["price_cents"])
+                        + money(i["price_cents"]),
+                        "picture": f"/static/menu/{picture(i)}",
                     }
                     for i in self.shop.menu(self.menu["section"], self.menu["tags"])
                 ],
@@ -199,9 +201,24 @@ class Session:
 
     async def delta(self, item_id, text):
         await self._send({"type": "delta", "id": item_id, "text": text})
+        self.saying = (item_id, (self.saying[1] if self.saying[0] == item_id else "") + text)
+        await self._show_named(self.saying[1])
+
+    async def _show_named(self, text):
+        """Put the items Spot is talking about at the top of the menu."""
+        if self.view != "menu":
+            return
+        items = self.shop.menu(self.menu["section"], self.menu["tags"])
+        named = named_in(text, [i["name"] for i in items])
+        sold_out = {i["name"] for i in items if i["sold_out"]}
+        named = [n for n in named if n not in sold_out][:3]
+        if named and named != self.menu["named"]:
+            self.menu["named"] = named
+            await self.push()
 
     async def said(self, item_id, text):
         await self._line(item_id, "Spot", text)
+        await self._show_named(text)
 
     async def replied(self, ok):
         if self.asked_at is None:
@@ -263,7 +280,7 @@ class Session:
         if not items:
             note, tags = "Nothing matches every preference, so this is the whole section.", []
             items = self.shop.menu(section)
-        self.menu, self.view = {"section": section, "tags": tags}, "menu"
+        self.menu, self.view = {"section": section, "tags": tags, "named": []}, "menu"
         return {
             "note": note,
             "items": [
@@ -573,7 +590,7 @@ class Session:
         if section not in ("drinks", "food", "both"):
             return
         await self._leave_confirm()
-        self.menu, self.view = {"section": section, "tags": []}, "menu"
+        self.menu, self.view = {"section": section, "tags": [], "named": []}, "menu"
 
     async def _on_order(self):
         await self._leave_confirm()

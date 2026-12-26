@@ -74,19 +74,32 @@ function showJoin(open) {
   $("find").hidden = $("join-open").hidden = open;
 }
 
-function menuItem(item) {
+function menuCard(item, small) {
   const facts = [];
   if (item.allergens.length) facts.push(`Contains ${item.allergens.join(", ")}`);
   if (item.allergens_depend_on.length) facts.push(`Allergens depend on ${item.allergens_depend_on.join(" and ")} choice`);
-  return el("li", {},
-    el("span", { class: "name" }, item.name),
-    el("span", { class: "price" }, item.price),
-    el("span", { class: "detail" }, item.description),
-    el("span", { class: "detail" }, facts.join(". ")),
-    el("div", { class: "row" }, item.sold_out ? el("strong", {}, "Sold out today") : el("button", {
+  return el("li", { class: item.sold_out ? "out" : "" },
+    el("img", { src: item.picture, alt: `Picture of ${item.name}`, width: 600, height: 400 }),
+    el("div", {},
+      el("span", { class: "name" }, item.name),
+      el("span", { class: "price" }, item.price),
+      small ? "" : el("span", { class: "detail" }, item.description),
+      el("span", { class: "detail" }, facts.join(". "))),
+    item.sold_out ? el("strong", {}, "Sold out today") : el("button", {
       type: "button", "aria-label": `Add ${item.name}`, "data-key": `add-${item.name}`, disabled: state.offline,
       onclick: () => { announceTotal = true; send("add", { item: item.name }); },
-    }, "Add")));
+    }, "Add"));
+}
+
+/** Picture cards, with the items Spot is talking about first and bigger. */
+function menuCards({ items, named }) {
+  const cards = (list, style) => el("ul", { class: `cards ${style}` }, ...list.map((i) => menuCard(i, style === "small")));
+  if (!named.length) return [cards(items, "")];
+  const rest = items.filter((i) => !named.includes(i.name));
+  return [
+    el("h2", {}, "Spot mentioned"), cards(named.map((name) => items.find((i) => i.name === name)), "big"),
+    ...(rest.length ? [el("h2", {}, "Everything else"), cards(rest, "small")] : []),
+  ];
 }
 
 function render(next) {
@@ -104,7 +117,7 @@ function render(next) {
   $("retry").hidden = !state.offline;
 
   if (state.view === "menu") {
-    const { section, tags, items } = state.menu;
+    const { section, tags } = state.menu;
     const title = { drinks: "Drinks", food: "Food", both: "Menu" }[section];
     $("menu-title").textContent = tags.length ? `${title}: ${tags.join(", ")}` : title;
     $("sections").querySelectorAll("button").forEach((b) => {
@@ -112,7 +125,7 @@ function render(next) {
       b.setAttribute("aria-pressed", showing);
       b.classList.toggle("go", showing);
     });
-    kept = refill($("menu-items"), items.map(menuItem));
+    kept = refill($("menu-items"), menuCards(state.menu));
     $("menu-count").textContent = `Your order: ${count} ${count === 1 ? "item" : "items"}`;
     $("menu-total").textContent = state.total;
   } else if (state.view === "order") {

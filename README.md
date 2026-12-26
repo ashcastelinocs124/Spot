@@ -55,7 +55,13 @@ Set `PORT` in `.env` to use a different port.
 ## Change the menu
 
 Edit `spot/menu.json`, then restart Spot. Prices are in cents. Set `"sold_out": true` to stop an item being
-ordered. The starter menu, including its allergens, is made up.
+ordered.
+
+To add a picture, put a `.jpg` or `.svg` in `spot/static/menu` named after the item, such as `cold-brew.jpg`. An
+item without one gets a plain drawing. The photos there now are free stock photos, listed in
+`spot/static/menu/SOURCES.md`.
+
+The starter menu, including its allergens, is made up.
 
 ## Check it
 

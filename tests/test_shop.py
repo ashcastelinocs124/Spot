@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from spot.shop import Cart, OrderError, Shop
+from spot.shop import Cart, OrderError, Shop, named_in, picture
 
 MENU = Path(__file__).parent.parent / "spot" / "menu.json"
 LATTE = {"size": "large", "milk": "oat milk"}
@@ -55,6 +55,24 @@ class ShopTest(unittest.TestCase):
         self.assertEqual(self.cart.lines[0]["allergens"], ["oats"])
         self.cart.change(self.cart.lines[0]["id"], {"milk": "almond milk"})
         self.assertEqual(self.cart.lines[0]["allergens"], ["tree nuts"])
+
+    def test_finds_the_items_a_sentence_names(self):
+        names = [i["name"] for i in self.shop.menu("both")]
+        for text, wanted in {
+            "The iced latte is milkier than our cold brew.": ["Iced latte", "Cold brew"],
+            "Lattes, or an iced caramel latte?": ["Latte", "Iced caramel latte"],
+            "Try the turkey & pesto sandwich, or chocolate-chip cookies!": [
+                "Turkey and pesto sandwich",
+                "Chocolate chip cookie",
+            ],
+            "Would you like a cup of anything else?": [],
+        }.items():
+            self.assertEqual(named_in(text, names), wanted)
+
+    def test_every_menu_item_has_a_picture(self):
+        for i in self.shop.menu("both"):
+            self.assertNotIn(Path(picture(i)).stem, ("drinks", "food"), i["name"])
+        self.assertEqual(picture({"name": "../../x y", "section": "food"}), "food.svg")
 
     def test_menu_filters_and_warns_about_choices(self):
         cold = {i["name"] for i in self.shop.menu("drinks", ["cold", "not sweet"])}

@@ -40,7 +40,10 @@ def sold_out(s, tools):
 
 def shown(section, *tags):
     return lambda s, tools: (
-        s.view == "menu" and s.menu["section"] == section and set(tags) <= set(s.menu["tags"])
+        s.view == "menu"
+        and s.menu["section"] == section
+        and set(tags) <= set(s.menu["tags"])
+        and s.menu["named"]  # what Spot suggested is on screen as big pictures
     )
 
 

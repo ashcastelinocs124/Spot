@@ -5,12 +5,15 @@ import re
 import secrets
 import sqlite3
 import time
+from pathlib import Path
 
 MAX_QUANTITY = 20
 MAX_LINES = 30
 MAX_NAME = 40
 EARN = 10  # points for each unit bought
 REWARDS = {"drink": ("drinks", 50), "food": ("food", 100)}  # reward: (menu section, points it costs)
+
+PICTURES = Path(__file__).parent / "static" / "menu"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS item (
@@ -62,6 +65,28 @@ def clean_phone(phone):
     if not match:
         raise OrderError("Enter a 10-digit phone number.")
     return match[1]
+
+
+def picture(item):
+    """The item's picture file, named after it: "Cold brew" is cold-brew.jpg. Otherwise a plain drawing."""
+    name = re.sub(r"[^a-z0-9]+", "-", item["name"].lower()).strip("-")
+    found = (f"{name}{kind}" for kind in (".jpg", ".svg") if (PICTURES / f"{name}{kind}").is_file())
+    return next(found, f"{item['section']}.svg")
+
+
+def named_in(text, names):
+    """The menu items a sentence names, in the order it names them."""
+
+    # ponytail: full names only, so "the muffin" is missed. Add nicknames to menu.json if Spot shortens names.
+    def plain(s):
+        return f" {' '.join(w for w in re.findall(r'[^\W_]+', s.lower()) if w != 'and')} "
+
+    text, found = plain(text), {}
+    for name in sorted(names, key=len, reverse=True):  # so "iced latte" is not also a latte
+        for match in re.finditer(rf"(?<= ){re.escape(plain(name).strip())}s?(?= )", text):
+            found.setdefault(name, match.start())
+            text = text[: match.start()] + "#" * len(match[0]) + text[match.end() :]
+    return sorted(found, key=found.get)
 
 
 class Shop:
