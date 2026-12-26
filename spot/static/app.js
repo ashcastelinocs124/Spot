@@ -232,10 +232,13 @@ function clearConversation() {
 // Voice call
 
 function showVoiceState() {
-  const muted = call && !call.mic.enabled;
-  const text = call && !call.ready ? "Connecting. One moment…" : muted ? "Microphone muted. Spot can't hear you."
+  // Once the order is placed, stop listening while Spot says goodbye.
+  if (call) call.mic.enabled = !call.muted && !state.ending;
+  const muted = call && call.muted;
+  const text = state.ending ? "Order placed. The microphone is off and the call is ending." : call && !call.ready ? "Connecting. One moment…" : muted ? "Microphone muted. Spot can't hear you."
     : state.view === "confirm" ? "Listening. Say yes to place it." : "Listening. Go ahead and talk.";
   if ($("voice-state").textContent !== text) $("voice-state").textContent = text;
+  $("mute").hidden = state.ending;
   $("mute").textContent = muted ? "Unmute microphone" : "Mute microphone";
 }
 
@@ -254,7 +257,7 @@ async function startCall() {
     return;
   }
   const pc = new RTCPeerConnection();
-  const mine = { pc, mic: stream.getAudioTracks()[0], audio: new Audio(), ready: false };
+  const mine = { pc, mic: stream.getAudioTracks()[0], audio: new Audio(), ready: false, muted: false };
   call = mine;
   mine.audio.autoplay = true;
   pc.ontrack = (event) => { mine.audio.srcObject = event.streams[0]; };
@@ -305,7 +308,7 @@ function endCall() {
 
 $("talk").onclick = startCall;
 $("stop").onclick = () => { endCall(); send("stop"); };
-$("mute").onclick = () => { call.mic.enabled = !call.mic.enabled; showVoiceState(); };
+$("mute").onclick = () => { call.muted = !call.muted; showVoiceState(); };
 $("retry").onclick = () => go("retry");
 $("menu-toggle").onclick = () => {
   if (state.view === "menu") go("order");

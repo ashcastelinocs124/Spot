@@ -71,7 +71,8 @@ The starter menu, including its allergens, is made up.
 
 ## Cost and privacy
 
-Voice costs roughly $0.10 a minute, estimated from OpenAI's token prices in December 2026. Spot ends a call
+Voice costs roughly $0.10 a minute, estimated from OpenAI's token prices in December 2026. Spot turns
+off the microphone when an order is placed and ends the call after saying the order number. It also ends a call
 after about 90 seconds of silence.
 
 Customers' audio, and anything typed in the order box, go to OpenAI. A phone number typed in the loyalty form

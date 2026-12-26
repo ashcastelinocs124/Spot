@@ -13,6 +13,7 @@ log = logging.getLogger("spot")
 DROPPED = "The call dropped. Your order is still here."
 COUNTER = "Spot can't take orders right now. Please order at the counter."
 HISTORY = 20
+GOODBYE = 25  # longest wait, in seconds, for Spot to say the order number before the call ends anyway
 LOST_REWARD = "The free item is no longer in the order, so your points were not used."
 UNITS = "zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple"
 TENS = (
@@ -64,6 +65,8 @@ class Session:
         self.version = 0  # goes up when the order changes, so a stale click can't place it
         self.view = "start"  # start, order, menu, member, points, confirm, placed
         self.menu = {"section": "both", "tags": [], "named": []}  # named: items Spot just talked about
+        self.hang_up_at = None  # set once an order is placed during a call
+        self.last_reply = None  # the reply Spot was giving when the order was placed
         self.saying = (None, "")  # the line Spot is part way through: id, text
         self.mode = "idle"  # idle, connecting, voice, text
         self.offline = not key
@@ -127,6 +130,7 @@ class Session:
                 "type": "state",
                 "view": self.view,
                 "mode": self.mode,
+                "ending": self.hang_up_at is not None,
                 "offline": self.offline,
                 "notice": self.notice,
                 "menu": menu,
@@ -220,6 +224,11 @@ class Session:
         await self._line(item_id, "Spot", text)
         await self._show_named(text)
 
+    async def finished_speaking(self, reply):
+        """The customer has heard all of a reply. If it was the goodbye, the call is over."""
+        if self.hang_up_at and reply != self.last_reply:
+            self.hang_up_at = time.monotonic() + 0.5  # let the last word reach the speaker
+
     async def replied(self, ok):
         if self.asked_at is None:
             self.last_activity = time.monotonic()
@@ -268,6 +277,7 @@ class Session:
             self.finishing = view == "confirm"
         if self.served and not self.cart.placed:  # the next order may be for someone else
             self.served, self.loyalty_done, self.joining = False, False, None
+            self.hang_up_at = None
             self.history, self.clear_page = [], True
         result = {"order": self.cart.summary()}
         if self.cart.take_lost_reward():
@@ -397,6 +407,8 @@ class Session:
         try:
             number = self.cart.place(review_id)
             self.served = True
+            if self.agent and self.mode == "voice":
+                self.hang_up_at, self.last_reply = time.monotonic() + GOODBYE, self.agent.reply
             return number
         finally:
             if self.cart.reward != reward:  # placed, or the points were gone
@@ -451,6 +463,7 @@ class Session:
 
     async def _end_agent(self, notice=""):
         agent, self.agent = self.agent, None
+        self.hang_up_at = None
         if agent:
             agent.closing = True  # from here on, nothing it asks for is run
         had_call, self.mode, self.notice = self.mode in ("voice", "connecting"), "idle", notice
@@ -466,13 +479,16 @@ class Session:
         await self._end_agent(COUNTER)
 
     async def _watch(self):
-        """End quiet calls, because an open call costs money."""
+        """End finished and quiet calls. An open call costs money and hears everyone nearby."""
         while True:
             await asyncio.sleep(self.tick)
             if self.mode != "voice" or not self.agent:
                 continue
             now = time.monotonic()
-            if self.asked_at is None and now - self.last_activity > self.ask_after:
+            if self.hang_up_at:
+                if now > self.hang_up_at:
+                    await self._end_agent()
+            elif self.asked_at is None and now - self.last_activity > self.ask_after:
                 self.asked_at = now
                 if not self.cart.placed:
                     await self.agent.note("The customer has gone quiet. Ask if they are still there.", True)
@@ -672,7 +688,7 @@ class Session:
         self._write_log(button="place", number=number)
         await self._note(
             f"The customer placed the order with the button. It is order {number}. "
-            "Tell them the number, their new points if they are a member, and to pay at the counter.",
+            "Tell them the number, their new points if they are a member, and to pay at the counter. Then say goodbye.",
             True,
         )
 

@@ -39,7 +39,8 @@ Placing the order:
    or a new request is not a yes.
 4. If anything changes, call review_order and read it back again.
 5. Give them the order number and, for members, their new points balance. Tell them to pay at the
-   counter, unless the total is $0.00.
+   counter, unless the total is $0.00. Then say goodbye. Don't ask if they want anything else: the call
+   ends there.
 
 Loyalty points: members earn 10 points for each item they buy. 50 points gets a free drink and 100 gets a
 free food item, one reward per order. Only the system can change points. If a profile
@@ -168,7 +169,7 @@ class AgentUnavailable(Exception):
 
 class Agent:
     """One model session. `owner` gets started_talking, heard, said, delta, run_tool,
-    replied, setup_refused and lost callbacks."""
+    replied, finished_speaking, setup_refused and lost callbacks."""
 
     def __init__(self, http, key, base_url, owner):
         self.http, self.base, self.owner = http, base_url, owner
@@ -177,6 +178,7 @@ class Agent:
         self.ws = self.reader = self.call_id = None
         self.closing = False
         self.active = False  # a response is being generated
+        self.reply = None  # the id of the latest response
         self.pending = False  # ask for another once it finishes
         self.rounds = 0
 
@@ -272,7 +274,9 @@ class Agent:
             return
         kind = event["type"]
         if kind == "response.created":
-            self.active = True
+            self.active, self.reply = True, event.get("response", {}).get("id")
+        elif kind == "output_audio_buffer.stopped":
+            await self.owner.finished_speaking(event["response_id"])
         elif kind == "response.done":
             await self._finished(event["response"])
         elif kind == "input_audio_buffer.speech_started":

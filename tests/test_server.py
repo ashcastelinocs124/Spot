@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -233,6 +234,50 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.05)
         self.assertEqual(len(await (await self.client.get("/api/orders")).json()), 1)
         self.assertEqual(self.state["placed"]["number"], 1)
+
+    async def place_by_button(self):
+        """Place an order while Spot is still speaking reply r1."""
+        await self.start_voice()
+        await self.tell("add", item="Fruit cup")
+        await self.tell("review")
+        await self.tell("skip")
+        await self.until(lambda: self.state["view"] == "confirm")
+        await self.fake.send("response.created", response={"id": "r1"})
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await self.until(lambda: self.state["placed"])
+
+    async def test_call_ends_once_the_goodbye_has_been_heard(self):
+        await self.start(tick=0.02)
+        await self.place_by_button()
+        self.assertTrue(self.state["ending"])  # the page mutes the microphone
+        await self.fake.send("output_audio_buffer.stopped", response_id="r1")  # not the goodbye yet
+        await self.fake.done()
+        await self.fake.send("response.created", response={"id": "r2"})
+        await self.fake.done()  # written, but the customer is still hearing it
+        await asyncio.sleep(0.8)
+        self.assertEqual(self.state["mode"], "voice")
+        await self.fake.send("output_audio_buffer.stopped", response_id="r2")
+        await self.until(lambda: self.state["mode"] == "idle")
+        self.assertTrue(any(e["type"] == "hangup" for e in self.seen))
+        self.assertEqual((self.state["view"], self.state["notice"]), ("placed", ""))
+        self.assertFalse(self.state["ending"])
+
+    async def test_call_ends_even_without_a_goodbye(self):
+        await self.start(tick=0.02)
+        with patch("spot.session.GOODBYE", 0.2):
+            await self.place_by_button()
+        await self.until(lambda: self.state["mode"] == "idle")
+        self.assertEqual(self.state["placed"]["number"], 1)
+
+    async def test_starting_another_order_keeps_the_call(self):
+        await self.start(tick=0.02)
+        with patch("spot.session.GOODBYE", 0.4):
+            await self.place_by_button()
+        await self.tell("add", item="Fruit cup")
+        await self.until(lambda: not self.state["placed"])
+        self.assertFalse(self.state["ending"])
+        await asyncio.sleep(0.6)
+        self.assertEqual(self.state["mode"], "voice")
 
     async def test_silence_asks_then_ends_the_call(self):
         self.state = {}
