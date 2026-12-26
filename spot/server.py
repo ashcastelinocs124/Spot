@@ -8,10 +8,15 @@ from aiohttp import WSMsgType, web
 
 from .session import Session
 from .shop import Shop
+from .stats import PERIODS, summary
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
 LOCAL = {"localhost", "127.0.0.1"}
+
+
+PAGES = {"/": "index.html", "/barista": "barista.html", "/analytics": "analytics.html"}
+SAMPLE = '<aside class="sample" aria-label="Notice">Sample data. These orders are made up.</aside>'
 
 
 @web.middleware
@@ -31,7 +36,9 @@ async def security_headers(request, response):
     response.headers["Cache-Control"] = "no-cache"
 
 
-def make_app(data_dir, key, base_url="https://api.openai.com", ask_after=60, end_after=30, tick=1):
+def make_app(
+    data_dir, key, base_url="https://api.openai.com", ask_after=60, end_after=30, tick=1, demo=False
+):
     data_dir.mkdir(parents=True, exist_ok=True)
     shop = Shop(data_dir / "spot.db", HERE / "menu.json")
     app = web.Application(middlewares=[local_only])
@@ -95,6 +102,12 @@ def make_app(data_dir, key, base_url="https://api.openai.com", ask_after=60, end
     async def orders(request):
         return web.json_response(shop.orders())
 
+    async def analytics(request):
+        days = request.query.get("days", "7")
+        if days not in map(str, PERIODS):
+            raise web.HTTPBadRequest(text=f"days must be one of {PERIODS}.")
+        return web.json_response(summary(shop.db, int(days)))
+
     async def set_done(request):
         try:
             done = (await request.json())["done"]
@@ -107,12 +120,16 @@ def make_app(data_dir, key, base_url="https://api.openai.com", ask_after=60, end
         return web.json_response({"ok": True})
 
     async def page(request):
-        return web.FileResponse(STATIC / ("barista.html" if request.path == "/barista" else "index.html"))
+        html = (STATIC / PAGES[request.path]).read_text()
+        if demo:
+            html = html.replace("<main", f"{SAMPLE}\n<main", 1)
+        return web.Response(text=html, content_type="text/html")
 
-    app.router.add_get("/", page)
-    app.router.add_get("/barista", page)
+    for path in PAGES:
+        app.router.add_get(path, page)
     app.router.add_get("/ws", customer)
     app.router.add_get("/api/orders", orders)
+    app.router.add_get("/api/analytics", analytics)
     app.router.add_post(r"/api/orders/{number:\d{1,15}}", set_done)
     app.router.add_static("/static", STATIC)
     return app

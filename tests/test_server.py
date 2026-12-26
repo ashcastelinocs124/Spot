@@ -246,6 +246,23 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         await self.tell("place", version=self.state["version"], name="Sam")
         await self.until(lambda: self.state["placed"])
 
+    async def test_spot_is_told_the_real_total_after_the_button(self):
+        await self.place_by_button()
+        await self.until(lambda: "placed the order" in self.fake.notes()[-1])
+        self.assertIn("$4.75", self.fake.notes()[-1])
+        self.assertNotIn("$0.00", self.fake.notes()[-1])
+
+    async def test_spot_is_told_the_new_points_after_the_button(self):
+        await self.give_points(60)
+        await self.start_voice()
+        await self.tell("add", item="Fruit cup")
+        await self.tell("review")
+        await self.tell("find", phone="2175550142")
+        await self.until(lambda: self.state["view"] == "confirm")
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await self.until(lambda: "placed the order" in self.fake.notes()[-1])
+        self.assertIn('"balance": 70', self.fake.notes()[-1])
+
     async def test_call_ends_once_the_goodbye_has_been_heard(self):
         await self.start(tick=0.02)
         await self.place_by_button()
@@ -278,6 +295,23 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.state["ending"])
         await asyncio.sleep(0.6)
         self.assertEqual(self.state["mode"], "voice")
+
+    async def test_analytics(self):
+        self.assertEqual((await (await self.client.get("/api/analytics")).json())["orders"], 0)
+        await self.place_by_button()
+        data = await (await self.client.get("/api/analytics?days=1")).json()
+        self.assertEqual((data["orders"], data["sales"], data["items"][0]["name"]), (1, 475, "Fruit cup"))
+        for bad in ("2", "x", "-1", "99999999999"):
+            self.assertEqual((await self.client.get(f"/api/analytics?days={bad}")).status, 400)
+        elsewhere = {"Origin": "http://evil.example"}
+        self.assertEqual((await self.client.get("/api/analytics", headers=elsewhere)).status, 403)
+
+    async def test_demo_pages_say_so(self):
+        for path in ("/", "/barista", "/analytics"):
+            self.assertNotIn("Sample data", await (await self.client.get(path)).text())
+        await self.start(demo=True)
+        for path in ("/", "/barista", "/analytics"):
+            self.assertIn("Sample data", await (await self.client.get(path)).text())
 
     async def test_silence_asks_then_ends_the_call(self):
         self.state = {}

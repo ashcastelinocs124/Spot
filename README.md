@@ -2,7 +2,8 @@
 
 A voice agent that takes coffee shop orders on a web page. Customers talk or type. Spot shows the menu to
 people who are browsing, checks every item and price against its database, reads the order back, and saves
-it after a yes. Loyalty members earn and use points. A second page shows baristas what to make.
+it after a yes. Loyalty members earn and use points. A second page shows baristas what to make, and a
+third shows sales, best sellers, busy hours and top customers.
 
 This is a demo. It only runs on your own computer, and customers pay at the counter.
 
@@ -42,6 +43,18 @@ not. Members are found by phone number. They earn 10 points for each item, 50 po
 
 The numbers are at the top of `spot/shop.py`. Anyone who knows a member's phone number can see their first
 name and use their points, so a real shop should add a check, such as a texted code.
+
+## Analytics
+
+<http://localhost:8000/analytics> adds up saved orders for today, 7 days or 30 days. Sales are what customers
+paid, after free rewards. Today is compared with the same weekday last week, up to the same time.
+
+Top customers lists loyalty members by first name and the last two digits of their phone number. Guests can't
+be told apart, so they're only counted. The page has no password, so a real shop should add a staff login.
+
+To see it with 60 days of made-up orders, run `uv run python -m spot --demo` and open
+<http://localhost:8001/analytics>. Demo orders live in `data/demo` and are made again at each start. Your real
+orders aren't touched.
 
 ## Start it
 

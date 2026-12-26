@@ -526,8 +526,15 @@ class Session:
 
     async def _note(self, text, respond=False):
         if self.agent:
+            placed = self.cart.placed  # the cart is empty by then, so its total would say $0.00
+            order = (
+                f"Order {placed['number']} is placed. Its total is {money(placed['total_cents'])}. "
+                f"Loyalty points: {json.dumps(placed['points'])}."
+                if placed
+                else f"The order is now: {json.dumps(self.cart.summary())}"
+            )
             await self.agent.note(
-                f"{text} The order is now: {json.dumps(self.cart.summary())}",
+                f"{text} {order}",
                 respond and self.mode == "voice",
             )
 

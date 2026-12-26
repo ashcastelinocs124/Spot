@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analytics | Spot</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/dom.js" defer></script>
+<script src="/static/analytics.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Analytics</h1>
+  <nav aria-label="Staff pages"><a href="/barista">Orders to make</a><a href="/analytics" aria-current="page">Analytics</a></nav>
+</header>
+<main class="stats">
+  <p class="notice" id="notice" role="alert"></p>
+  <div class="row" role="group" aria-label="Period" id="periods">
+    <button type="button" data-days="1">Today</button>
+    <button type="button" data-days="7">7 days</button>
+    <button type="button" data-days="30">30 days</button>
+  </div>
+  <p class="sr" id="announce" role="status"></p>
+  <p class="panel" id="empty" hidden></p>
+  <div id="report" hidden>
+    <div class="tiles">
+      <section class="panel"><h2>Sales</h2><p class="figure" id="sales"></p><p class="hint" id="sales-change"></p></section>
+      <section class="panel"><h2>Orders</h2><p class="figure" id="orders"></p><p class="hint" id="orders-change"></p></section>
+      <section class="panel"><h2>Average order</h2><p class="figure" id="average"></p><p class="hint" id="average-change"></p></section>
+      <section class="panel"><h2>Time to make</h2><p class="figure" id="make"></p><p class="hint">Typical time from placed to done</p></section>
+    </div>
+    <section class="panel">
+      <h2 id="series-title"></h2>
+      <div class="key" id="series-key"></div>
+      <div class="chart" id="series"></div>
+      <details><summary>Show as a table</summary><div class="scroll" tabindex="0" role="region" aria-label="Sales table"><table id="series-table"></table></div></details>
+    </section>
+    <div class="pair">
+      <section class="panel">
+        <h2>Best sellers</h2>
+        <p class="hint">Number sold</p>
+        <div class="key" id="items-key"></div>
+        <ol class="sellers" id="items"></ol>
+      </section>
+      <section class="panel">
+        <h2>Busiest hours</h2>
+        <p class="hint" id="hours-about"></p>
+        <div class="chart" id="hours"></div>
+        <details><summary>Show as a table</summary><div class="scroll" tabindex="0" role="region" aria-label="Busiest hours table"><table id="hours-table"></table></div></details>
+        <h2>Loyalty</h2>
+        <p id="loyalty"></p>
+      </section>
+    </div>
+    <section class="panel">
+      <h2>Top customers</h2>
+      <p class="hint">Loyalty members, most orders first. The two digits are the end of their phone number, to tell people with the same name apart.</p>
+      <div class="scroll" tabindex="0" role="region" aria-label="Top customers table"><table id="customers"></table></div>
+      <p id="customers-about"></p>
+    </section>
+  </div>
+</main>
+<div id="tip" aria-hidden="true" hidden></div>
+</body>
+</html>
