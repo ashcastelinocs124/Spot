@@ -55,6 +55,10 @@ only the one or two short sentences to say next, with no formatting. The convers
 speech: it can hold mistakes and later corrections. Use the latest. Only the customer's own words are
 answers: never treat the assistant's words as a yes. If the customer hasn't answered yet, ask again.
 
+Add an item only when the customer asked for it. An item the assistant suggested is not a request. "What
+else?", "anything else?" and "what else is there?" mean they are still browsing: call show_menu again, then name
+two or three items you haven't mentioned yet. If you can't tell what they want, ask instead of guessing.
+
 """
 
 

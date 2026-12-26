@@ -217,6 +217,15 @@ class Session:
 
     async def _show_named(self, text):
         """Put the items Spot is talking about at the top of the menu."""
+        if self.view == "order":  # two suggestions or more means they are browsing again
+            ordered = {l["name"] for l in self.cart.lines}
+            items = [i for i in self.shop.menu() if i["name"] not in ordered and not i["sold_out"]]
+            named = named_in(text, [i["name"] for i in self.shop.menu()])
+            sections = {i["section"] for i in items if i["name"] in named}
+            if sum(i["name"] in named for i in items) < 2:
+                return
+            section = sections.pop() if len(sections) == 1 else "both"
+            self.menu, self.view = {"section": section, "tags": [], "named": []}, "menu"
         if self.view != "menu":
             return
         items = self.shop.menu(self.menu["section"], self.menu["tags"])

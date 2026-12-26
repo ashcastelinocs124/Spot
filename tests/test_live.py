@@ -103,6 +103,17 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.state["mode"] == "idle")
         self.assertTrue(self.fake.count("session.close"))
 
+    async def test_suggestions_bring_the_menu_back(self):
+        await self.call()
+        await self.fake.tool("add_item", item="Butter croissant")
+        await self.fake.says("Spot", "One butter croissant is in. Would you like a fruit cup?", 1000)
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.state["view"], "order")  # one suggestion isn't browsing
+        await self.fake.says("Spot", "There's also the almond croissant and the chocolate chip cookie.", 5000)
+        await self.until(lambda: self.state["view"] == "menu")
+        self.assertEqual(self.state["menu"]["named"], ["Almond croissant", "Chocolate chip cookie"])
+        self.assertEqual(self.state["menu"]["section"], "food")
+
     async def test_lines_are_put_together_from_pieces(self):
         await self.call()
         await self.fake.says("Customer", "A lat", 1000)
