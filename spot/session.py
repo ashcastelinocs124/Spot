@@ -3,15 +3,31 @@
 import asyncio
 import json
 import logging
+import re
 import time
 
 from .agent import Agent, AgentUnavailable, build_instructions, build_tools
-from .shop import Cart, OrderError, money
+from .shop import REWARDS, Cart, OrderError, clean_name, clean_phone, money
 
 log = logging.getLogger("spot")
 DROPPED = "The call dropped. Your order is still here."
 COUNTER = "Spot can't take orders right now. Please order at the counter."
 HISTORY = 20
+LOST_REWARD = "The free item is no longer in the order, so your points were not used."
+UNITS = "zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple"
+TENS = (
+    "ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty"
+)
+NUMBERS = re.compile(rf"(\$[0-9.]+|\b[0-9]+ points?\b)|[0-9]|\b(?:{UNITS}|{TENS}|hundred)\b", re.IGNORECASE)
+
+
+def hide_numbers(text):
+    """Blank every number in a line that could hold part of a phone number: three or more digits, as
+    figures or words. Prices and points stay readable."""
+    if sum(not m[1] for m in NUMBERS.finditer(text)) < 3:
+        return text
+    return NUMBERS.sub(lambda m: m[1] or "#", text)
+
 
 # Every message the page may send, and the type of each field.
 MESSAGES = {
@@ -30,8 +46,13 @@ MESSAGES = {
     "name": {"name": str},
     "place": {"version": int, "name": str},
     "new_order": {},
+    "find": {"phone": str},
+    "join": {"name": str, "phone": str},
+    "skip": {},
+    "not_me": {},
+    "reward": {"choice": str},
 }
-EDITS = {"add", "quantity", "remove", "review", "name", "place", "text", "new_order"}
+EDITS = set(MESSAGES) - {"offer", "voice_ready", "call_failed", "stop", "retry", "menu", "order"}
 
 
 class Session:
@@ -41,7 +62,7 @@ class Session:
         self.ask_after, self.end_after, self.tick = ask_after, end_after, tick
         self.cart = Cart(shop)
         self.version = 0  # goes up when the order changes, so a stale click can't place it
-        self.view = "start"  # start, order, menu, confirm, placed
+        self.view = "start"  # start, order, menu, member, points, confirm, placed
         self.menu = {"section": "both", "tags": []}
         self.mode = "idle"  # idle, connecting, voice, text
         self.offline = not key
@@ -50,6 +71,11 @@ class Session:
         self.agent = None
         self.failures = 0
         self.greeted = False
+        self.loyalty_done = False  # they gave a number, joined, or said no
+        self.finishing = False  # they want nothing else
+        self.served = False  # an order was placed, so the next edit starts a new one
+        self.clear_page = False
+        self.joining = None  # the number being read back before a profile is made
         self.last_activity = time.monotonic()
         self.asked_at = None
         self.connecting = asyncio.Lock()
@@ -58,6 +84,9 @@ class Session:
     # What the page sees
 
     async def push(self):
+        if self.clear_page:
+            self.clear_page = False
+            await self._send({"type": "cleared"})
         menu = None
         if self.view == "menu":
             menu = {
@@ -90,7 +119,7 @@ class Session:
                     for i in self.shop.menu(self.menu["section"], self.menu["tags"])
                 ],
             }
-        placed = self.cart.placed
+        placed, member, reward = self.cart.placed, self.cart.member, self.cart.reward
         await self._send(
             {
                 "type": "state",
@@ -112,9 +141,27 @@ class Session:
                     "number": placed["number"],
                     "name": placed["name"],
                     "total": money(placed["total_cents"]),
+                    "points": placed["points"],
+                },
+                "member": member and {"name": member["name"], "points": member["points"]},
+                "offers": [self._offer(r) for r in self.cart.offers()] if self.view == "points" else [],
+                "reward": reward
+                and {
+                    "label": f"Free {reward}",
+                    "cost": REWARDS[reward][1],
+                    "price": money(self.cart.discount),
                 },
             }
         )
+
+    def _offer(self, reward):
+        line = self.cart.reward_line(reward)
+        return {
+            "reward": reward,
+            "cost": REWARDS[reward][1],
+            "item": line["name"],
+            "price": money(line["unit_cents"]),
+        }
 
     def _write_log(self, **entry):
         with self.log_path.open("a") as f:
@@ -127,12 +174,13 @@ class Session:
         them, so a blank line holds their place."""
         line = next((h for h in self.history if h["id"] == item_id), None)
         if line is None:
-            line = {"id": item_id, "role": role}
+            private = self.view == "member"
+            line = {"id": item_id, "role": role, "private": private}
             self.history.append(line)
         line["text"] = text
         if text:
-            self._write_log(role=role, text=text)
-        await self._send({"type": "line", **line})
+            self._write_log(role=role, text="[loyalty step]" if line["private"] else hide_numbers(text))
+        await self._send({"type": "line", "id": item_id, "role": role, "text": text})
 
     # Called by the agent
 
@@ -180,6 +228,7 @@ class Session:
         await self._go_offline("OpenAI refused the session settings")
 
     async def run_tool(self, name, arguments):
+        self.notice = ""
         try:
             args = json.loads(arguments)
             result = getattr(self, f"_tool_{name}")(**args)
@@ -188,8 +237,10 @@ class Session:
         except (AttributeError, KeyError, TypeError, ValueError):
             log.exception("Bad tool call %s", name)
             result = {"error": "That call was not valid. Check the tool and its arguments."}
-        self._write_log(tool=name, arguments=arguments, error=result.get("error"))
-        self.notice = ""
+        if name in ("find_member", "join_loyalty"):  # these hold a phone number
+            self._write_log(tool=name, arguments="[loyalty step]", error="error" in result)
+        else:
+            self._write_log(tool=name, arguments=arguments, error=result.get("error"))
         await self.push()
         return result
 
@@ -197,7 +248,14 @@ class Session:
         self.version += 1
         if view:
             self.view = view
-        return {"order": self.cart.summary()}
+            self.finishing = view == "confirm"
+        if self.served and not self.cart.placed:  # the next order may be for someone else
+            self.served, self.loyalty_done, self.joining = False, False, None
+            self.history, self.clear_page = [], True
+        result = {"order": self.cart.summary()}
+        if self.cart.take_lost_reward():
+            self.notice = result["note"] = LOST_REWARD
+        return result
 
     def _tool_show_menu(self, section, tags=()):
         tags = list(tags)
@@ -240,14 +298,106 @@ class Session:
         self.cart.remove(line_id)
         return self._changed("order")
 
+    # Finishing: membership, then points, then the read-back. The server decides what comes next.
+
+    def _step(self):
+        """Show the next question, and return what the model should do about it."""
+        if not self.cart.lines:
+            raise OrderError("The order is empty.")
+        self.finishing = True
+        if not self.loyalty_done:
+            self.view = "member"
+            return (
+                "Ask if they are a loyalty member. If so, ask for their phone number and call find_member. "
+                "If not, offer to make a free profile: get a first name and phone number and call "
+                "join_loyalty. If they aren't interested or don't answer the question, call skip_loyalty."
+            )
+        offers = [self._offer(r) for r in self.cart.offers()]
+        if offers:
+            self.view = "points"
+            self.cart.ask_points()
+            choices = " or ".join(f"{o['cost']} points to get the {o['item']} free" for o in offers)
+            return (
+                f"They have {self.cart.member['points']} points. Ask if they want to use {choices}. Wait for "
+                f"the answer, then call use_points with {' or '.join(o['reward'] for o in offers)}, or with "
+                "none if they say no."
+            )
+        self.view = "confirm"
+        return "Get a first name if there isn't one, then call review_order and read the order back."
+
+    def _open_member(self, member):
+        self.cart.set_member(member)
+        self.loyalty_done, self.joining = True, None
+        self.version += 1
+        if self.finishing and self.cart.lines:
+            following = self._step()
+        else:
+            following = "Carry on with the order."
+        return f"First say: welcome back, {member['name']}, you have {member['points']} points. {following}"
+
+    def _member_result(self, member):
+        following = self._open_member(member)
+        return {"next": following, **self.cart.summary()}
+
+    def _tool_finish_order(self):
+        return {"next": self._step(), "order": self.cart.summary()}
+
+    def _tool_find_member(self, phone):
+        return self._member_result(self.shop.find_member(phone))
+
+    def _tool_join_loyalty(self, name, phone):
+        name, phone = clean_name(name), clean_phone(phone)
+        if self.joining != phone:
+            self.joining = phone
+            self.cart.await_answer()
+        if not self.cart.answered:
+            return {
+                "next": "No profile yet. Read the whole phone number back, digit by digit, and ask if it is "
+                "right. After a yes, call join_loyalty again with the same details."
+            }
+        return self._member_result(self.shop.join(name, phone)[0])
+
+    def _tool_skip_loyalty(self):
+        self._no_member()
+        return {"next": self._step() if self.cart.lines else "Carry on with the order."}
+
+    def _no_member(self):
+        self.loyalty_done, self.joining = True, None
+        if self.cart.member and not self.cart.placed:  # it was the wrong profile
+            self.cart.clear_member()
+            self.version += 1
+
+    def _tool_use_points(self, reward):
+        self.cart.use_points(reward)
+        self.version += 1
+        return {"next": self._step(), "order": self.cart.summary()}
+
+    def _unfinished(self):
+        return not self.loyalty_done or self.cart.offers()
+
+    def _place(self, review_id):
+        reward = self.cart.reward
+        try:
+            number = self.cart.place(review_id)
+            self.served = True
+            return number
+        finally:
+            if self.cart.reward != reward:  # placed, or the points were gone
+                self.version += 1
+
     def _tool_review_order(self, name):
+        if self.cart.lines and self._unfinished():
+            return {"error": f"Not yet. {self._step()}"}
         review_id = self.cart.review(name)
         return {"review_id": review_id, **self._changed("confirm")}
 
     def _tool_place_order(self, review_id):
-        number = self.cart.place(review_id)
+        if self.cart.lines and self._unfinished():
+            return {"error": f"Not yet. {self._step()}"}
+        number = self._place(review_id)
         self._changed("placed")
-        return {"order_number": number, "total": money(self.cart.placed["total_cents"])}
+        placed = self.cart.placed
+        return {"order_number": number, "total": money(placed["total_cents"]), "points": placed["points"]}
 
     # Agent lifecycle
 
@@ -261,7 +411,8 @@ class Session:
             await self.push()
             agent = Agent(self.http, self.key, self.base_url, self)
             recent = [h for h in self.history if h["text"]][-HISTORY:]
-            setup = build_instructions(self.shop, self.cart.summary(), recent), build_tools(self.shop)
+            step = self._step() if self._mid_step() else ""
+            setup = build_instructions(self.shop, self.cart.summary(), recent, step), build_tools(self.shop)
             try:
                 if sdp is None:
                     await agent.connect_text(*setup)
@@ -350,6 +501,9 @@ class Session:
     async def _on_offer(self, sdp):
         await self._connect(sdp)
 
+    def _mid_step(self):
+        return self.cart.lines and self.view in ("member", "points", "confirm")
+
     async def _on_voice_ready(self):
         if self.agent and self.mode == "voice" and not self.greeted:  # audio can reconnect mid-call
             self.greeted = True
@@ -357,9 +511,11 @@ class Session:
             await self.agent.note(
                 "The customer can hear you now. "
                 + (
-                    "Pick up where you left off, in one sentence."
+                    f"Carry on from here: {self._step()}"
+                    if self._mid_step()
+                    else "Pick up where you left off, in one sentence."
                     if said
-                    else "Say hi and ask what you can get them, in one sentence."
+                    else "Say: Hi, welcome to Spot Cafe! What can I get you?"
                 ),
                 True,
             )
@@ -432,17 +588,55 @@ class Session:
             )
 
     async def _on_review(self):
-        if not self.cart.lines:
-            raise OrderError("Your order is empty.")
-        self.view = "confirm"
+        await self._note(f"The customer pressed Review order. {self._step()}", True)
+
+    async def _on_find(self, phone):
+        try:
+            member = self.shop.find_member(phone)
+        except OrderError as e:
+            text = f"{e} Check the number, or join for free."
+            return await self._send({"type": "find_error", "text": text})
+        await self._typed_member(member)
+
+    async def _on_join(self, name, phone):
+        await self._typed_member(self.shop.join(name, phone)[0])
+
+    async def _typed_member(self, member):
+        if self.cart.placed:
+            return
+        following = self._open_member(member)
         await self._note(
-            "The customer pressed Review order. If there is no name, ask for one. "
-            "Then call review_order and read it back.",
+            f"The customer typed their loyalty number. They are {member['name']} with "
+            f"{member['points']} points. {following}",
             True,
         )
 
+    async def _on_skip(self):
+        self._no_member()
+        await self._note(f"The customer skipped the loyalty question. {self._step()}", True)
+
+    async def _on_not_me(self):
+        if self.cart.placed:
+            return
+        self._no_member()
+        self.loyalty_done = False
+        await self._note(
+            f"The customer said that profile is not theirs, so it was closed. {self._step()}", True
+        )
+
+    async def _on_reward(self, choice):
+        self.cart.ask_points()
+        self.cart.heard_customer()  # pressing the button is the answer
+        self.cart.use_points(choice)
+        self.version += 1
+        await self._note(f"The customer pressed a button to use points for: {choice}. {self._step()}", True)
+
     async def _on_name(self, name):
-        if name.strip() and name.strip() != self.cart.name:
+        if self.cart.placed or not name.strip() or name.strip() == self.cart.name:
+            return
+        if self.view != "confirm":  # they typed it, then the screen moved on
+            self.cart.name = clean_name(name)
+        else:
             review_id = self.cart.review(name)
             await self._note(f"The customer typed the pickup name. The review_id is now {review_id}.")
 
@@ -451,19 +645,23 @@ class Session:
             return  # a double click
         if version != self.version:
             raise OrderError("The order just changed. Please check it, then place it.")
+        if self.cart.lines and self._unfinished():
+            self._step()
+            raise OrderError("Please answer this first.")
         review_id = self.cart.review(name)
         self.cart.heard_customer()  # pressing the button is the yes
-        number = self.cart.place(review_id)
+        number = self._place(review_id)
         self._changed("placed")
         self._write_log(button="place", number=number)
         await self._note(
             f"The customer placed the order with the button. It is order {number}. "
-            "Tell them the number and to pay at the counter.",
+            "Tell them the number, their new points if they are a member, and to pay at the counter.",
             True,
         )
 
     async def _on_new_order(self):
         await self._end_agent()
         self.cart, self.history, self.view = Cart(self.shop), [], "start"
+        self.loyalty_done, self.finishing, self.joining, self.served = False, False, None, False
         self._changed()
         await self._send({"type": "cleared"})

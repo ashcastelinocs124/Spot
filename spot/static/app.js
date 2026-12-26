@@ -1,5 +1,5 @@
 "use strict";
-const VIEWS = ["start", "menu", "order", "confirm", "placed"];
+const VIEWS = ["start", "menu", "order", "member", "points", "confirm", "placed"];
 let state = null;
 let call = null;          // {pc, mic, audio, ready} while a voice call is open
 let starting = false;     // between pressing Start talking and the call opening
@@ -25,7 +25,10 @@ socket.onmessage = (message) => {
   } else if (event.type === "answer") answer(event.sdp);
   else if (event.type === "hangup") endCall();
   else if (event.type === "answer_needed" && !call) $("text").focus();
-  else if (event.type === "cleared") clearConversation();
+  else if (event.type === "find_error") {
+    fieldOk("find-phone", false, event.text);
+    $("find-phone").focus();
+  } else if (event.type === "cleared") clearConversation();
 };
 socket.onclose = () => {
   endCall();
@@ -57,6 +60,18 @@ function lineItem(line, editable) {
       el("span", {}, `Quantity ${line.quantity}`),
       button("+", "One more", quantity(line.quantity + 1), "more", line.quantity >= 20),
       button("Remove", "Remove", () => send("remove", { line: line.id }), "remove")) : "");
+}
+
+function rewardItem({ label, cost, price }) {
+  return el("li", {},
+    el("span", { class: "name" }, label),
+    el("span", { class: "price" }, `−${price}`),
+    el("span", { class: "detail" }, `Uses ${cost} of your ${state.member.points} points`));
+}
+
+function showJoin(open) {
+  $("join").hidden = !open;
+  $("find").hidden = $("join-open").hidden = open;
 }
 
 function menuItem(item) {
@@ -104,17 +119,42 @@ function render(next) {
     kept = refill($("lines"), lines.map((line) => lineItem(line, true)));
     $("empty").hidden = count > 0;
     $("total").textContent = state.total;
+  } else if (state.view === "member") {
+    if (changedView) {
+      showJoin(false);
+      for (const id of ["find-phone", "join-name", "join-phone"]) fieldOk(id, true);
+    }
+    $("view-member").querySelectorAll("button, input").forEach((control) => { control.disabled = state.offline; });
+  } else if (state.view === "points") {
+    $("points-balance").textContent = `${state.member.name}, you have ${state.member.points} points.`;
+    $("points-lines").replaceChildren(...lines.map((line) => lineItem(line, false)));
+    $("points-total").textContent = state.total;
+    const choose = (choice, label, style) => el("button", {
+      type: "button", class: style, "data-key": choice, disabled: state.offline, onclick: () => go("reward", { choice }),
+    }, label);
+    kept = refill($("offers"), [
+      ...state.offers.map((o) => choose(o.reward, `Use ${o.cost} points for a free ${o.item}`, "go")),
+      choose("none", "No, keep my points", ""),
+    ]);
   } else if (state.view === "confirm") {
-    $("confirm-lines").replaceChildren(...lines.map((line) => lineItem(line, false)));
+    $("confirm-lines").replaceChildren(
+      ...lines.map((line) => lineItem(line, false)), ...(state.reward ? [rewardItem(state.reward)] : []));
     $("confirm-total").textContent = state.total;
-    if (document.activeElement !== $("name") && state.name) $("name").value = state.name;
+    $("confirm-member").hidden = !state.member;
+    $("confirm-who").textContent = state.member ? `Loyalty member: ${state.member.name}, ${state.member.points} points.` : "";
+    if (document.activeElement !== $("name") && (state.name || changedView)) $("name").value = state.name;
     if (changedView) $("name-error").textContent = "";
     $("place").textContent = `Place order, ${state.total}`;
     $("place").disabled = state.offline || !count;
   } else if (state.view === "placed" && state.placed) {
     $("placed-title").textContent = `Thanks, ${state.placed.name}. You're order`;
     $("placed-number").textContent = state.placed.number;
-    $("placed-detail").textContent = `Please pay ${state.placed.total} at the counter.`;
+    $("placed-detail").textContent = state.placed.total === "$0.00" ? "Nothing to pay."
+      : `Please pay ${state.placed.total} at the counter.`;
+    const points = state.placed.points;
+    $("placed-points").textContent = !points ? "" : `You ${points.used ? `used ${points.used} points and ` : ""}`
+      + `earned ${points.earned}. You now have ${points.balance} points.`;
+    for (const id of ["find-phone", "join-name", "join-phone"]) $(id).value = "";
     $("name").value = "";
   }
 
@@ -139,6 +179,8 @@ function render(next) {
   const lostFocus = old && focused !== document.body
     && (now === document.body || now.disabled || !now.getClientRects().length);
   if ((changedView && moveFocus) || !kept || lostFocus) heading().focus();
+  // After a button moves things on, Spot's last typed line no longer fits the screen.
+  if (changedView && moveFocus && !voice) showSay("");
   if (changedView) moveFocus = false;
 }
 
@@ -166,6 +208,7 @@ function showLine({ id, role, text }) {
 }
 
 function clearConversation() {
+  for (const id of ["find-phone", "join-name", "join-phone", "name"]) $(id).value = "";
   $("history").replaceChildren();
   $("history").hidden = $("history-toggle").hidden = true;
   $("history-toggle").setAttribute("aria-expanded", "false");
@@ -267,6 +310,32 @@ $("history-toggle").onclick = () => {
   $("history").hidden = !open;
   $("history-toggle").setAttribute("aria-expanded", open);
   $("history-toggle").textContent = open ? "Hide conversation" : "Show conversation";
+};
+$("join-open").onclick = () => { showJoin(true); $("join-name").focus(); };
+$("join-cancel").onclick = () => { showJoin(false); $("find-phone").focus(); };
+document.querySelectorAll(".not-me").forEach((b) => { b.onclick = () => go("not_me"); });
+$("skip").onclick = () => go("skip");
+
+/** Show or clear a field's error. True if the field is fine. */
+function fieldOk(id, good, message) {
+  $(id).setAttribute("aria-invalid", !good);
+  $(id === "find-phone" ? "find-error" : `${id}-error`).textContent = good ? "" : message;
+  return good;
+}
+const phoneOk = (id) => fieldOk(id, /^1?[2-9]\d{9}$/.test($(id).value.replace(/\D/g, "")),
+  "Enter a 10-digit phone number, like 217 555 0142.");
+$("find").onsubmit = (event) => {
+  event.preventDefault();
+  if (phoneOk("find-phone")) go("find", { phone: $("find-phone").value });
+  else $("find-phone").focus();
+};
+$("join").onsubmit = (event) => {
+  event.preventDefault();
+  const name = $("join-name").value.trim();
+  const named = fieldOk("join-name", Boolean(name), "Enter your first name.");
+  const numbered = phoneOk("join-phone");
+  if (named && numbered) go("join", { name, phone: $("join-phone").value });
+  else $(named ? "join-phone" : "join-name").focus();
 };
 $("name").onchange = () => { if ($("name").value.trim()) send("name", { name: $("name").value }); };
 $("confirm").onsubmit = (event) => {

@@ -83,6 +83,11 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         out = await self.tool("c1", "add_item", LATTE)
         self.assertEqual(out["order"]["total"], "$5.75")
         self.assertEqual(self.state["lines"][0]["name"], "Latte")
+        out = await self.tool("f", "finish_order", {})
+        self.assertIn("loyalty member", out["next"])
+        self.assertEqual(self.state["view"], "member")
+        self.assertIn("loyalty", (await self.tool("e", "review_order", {"name": "Sam"}))["error"])
+        self.assertIn("review_order", (await self.tool("s", "skip_loyalty", {}))["next"])
         review = await self.tool("c2", "review_order", {"name": "Sam"})
         self.assertEqual(self.state["view"], "confirm")
         early = await self.tool("c3", "place_order", {"review_id": review["review_id"]})
@@ -192,7 +197,11 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         await self.tell("quantity", line=1, quantity=2)
         await self.until(lambda: self.state["total"] == "$9.50")
         await self.tell("review")
+        await self.until(lambda: self.state["view"] == "member")
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await self.tell("skip")
         await self.until(lambda: self.state["view"] == "confirm")
+        self.assertIsNone(self.state["placed"])
         await self.tell("place", version=old, name="Sam")
         await self.until(lambda: "changed" in self.state["notice"])
         await self.tell("place", version=self.state["version"], name=" ")
@@ -223,6 +232,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
     async def ready_to_place(self):
         await self.start_voice()
         await self.tool("add", "add_item", LATTE)
+        await self.tool("skip", "skip_loyalty", {})
         return (await self.tool("review", "review_order", {"name": "Sam"}))["review_id"]
 
     async def assert_not_placed(self, review_id):
@@ -323,6 +333,205 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
             await self.tool(f"c{n}", "add_item", {"item": "Fruit cup"})
         await self.until(lambda: self.fake.received[-1]["type"] == "response.create")
         self.assertEqual(self.fake.received[-1]["response"]["tool_choice"], "none")
+
+    def log(self):
+        """What was logged, without the times and ids, which are full of digits."""
+        lines = (Path(self.dir.name) / "conversations.log").read_text().splitlines()
+        return "\n".join(
+            str({k: v for k, v in json.loads(e).items() if k not in ("at", "session")}) for e in lines
+        )
+
+    async def give_points(self, points):
+        import sqlite3
+
+        with sqlite3.connect(Path(self.dir.name) / "spot.db") as db:
+            db.execute(
+                "INSERT INTO member (phone, name, points, joined_at) VALUES ('2175550142','Sam',?,0)",
+                (points,),
+            )
+        db.close()
+
+    async def test_member_uses_points_by_voice(self):
+        await self.give_points(60)
+        await self.start_voice()
+        await self.tool("a", "add_item", LATTE)
+        await self.tool("f", "finish_order", {})
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u1")
+        out = await self.tool("m", "find_member", {"phone": "217-555-0142"})
+        self.assertEqual(out["member"], {"name": "Sam", "points": 60})
+        self.assertIn("50 points", out["next"])
+        self.assertEqual((self.state["view"], self.state["offers"][0]["item"]), ("points", "Latte"))
+        # The words arrive after the lookup, and must still be private.
+        await self.fake.send(
+            "conversation.item.input_audio_transcription.completed",
+            item_id="u1",
+            transcript="Yes, two one seven, five five five, oh one four two",
+        )
+        self.assertIn("error", await self.tool("p", "use_points", {"reward": "drink"}))
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u2")
+        out = await self.tool("p2", "use_points", {"reward": "drink"})
+        self.assertEqual(out["order"]["total"], "$0.00")
+        review = await self.tool("r", "review_order", {"name": "Sam"})
+        self.assertEqual(self.state["reward"], {"label": "Free drink", "cost": 50, "price": "$5.75"})
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u3")
+        out = await self.tool("o", "place_order", {"review_id": review["review_id"]})
+        self.assertEqual(out["points"], {"used": 50, "earned": 0, "balance": 10})
+        await self.until(lambda: self.state["placed"])
+        self.assertEqual(self.state["placed"]["points"]["balance"], 10)
+        self.assertIn("[loyalty step]", self.log())
+        for leak in ("555-0142", "5550142", "five five five", "555"):
+            self.assertNotIn(leak, self.log())
+
+    async def test_joining_by_voice_reads_the_number_back(self):
+        await self.start_voice()
+        await self.tool("a", "add_item", LATTE)
+        await self.tool("f", "finish_order", {})
+        who = {"name": "Ana", "phone": "3125550199"}
+        self.assertIn("read", (await self.tool("j1", "join_loyalty", who))["next"].lower())
+        self.assertIn("read", (await self.tool("j2", "join_loyalty", who))["next"].lower())
+        self.assertIsNone(self.state["member"])
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u1")
+        wrong = {**who, "phone": "3125550188"}
+        self.assertIn("read", (await self.tool("j3", "join_loyalty", wrong))["next"].lower())
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u2")
+        self.assertEqual(
+            (await self.tool("j4", "join_loyalty", wrong))["member"], {"name": "Ana", "points": 0}
+        )
+        self.assertEqual(self.state["name"], "Ana")
+        self.assertNotIn("31255501", self.log())
+
+    async def test_loyalty_buttons(self):
+        await self.give_points(60)
+        await self.tell("add", item="Fruit cup")
+        await self.tell("review")
+        await self.until(lambda: self.state["view"] == "member")
+        await self.tell("find", phone="123")
+        await self.until(
+            lambda: any("10-digit" in e.get("text", "") for e in self.seen if e["type"] == "find_error")
+        )
+        await self.tell("find", phone="3125550199")
+        await self.until(
+            lambda: any("join" in e.get("text", "") for e in self.seen if e["type"] == "find_error")
+        )
+        await self.tell("find", phone="(217) 555-0142")
+        await self.until(lambda: self.state["view"] == "confirm")  # 60 points can't buy food
+        self.assertEqual((self.state["member"], self.state["name"]), ({"name": "Sam", "points": 60}, "Sam"))
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await self.until(lambda: self.state["placed"])
+        self.assertEqual(self.state["placed"]["points"], {"used": 0, "earned": 10, "balance": 70})
+        await self.tell("new_order")
+        await self.until(lambda: self.state["view"] == "start")
+        self.assertIsNone(self.state["member"])  # the next customer is someone else
+        self.assertFalse((Path(self.dir.name) / "conversations.log").exists() and "5550" in self.log())
+
+    async def test_reward_buttons(self):
+        await self.give_points(150)
+        await self.tell("add", item="Fruit cup")
+        await self.tell("review")
+        await self.tell("find", phone="2175550142")
+        await self.until(lambda: self.state["view"] == "points")
+        await self.tell("reward", choice="food")
+        await self.until(lambda: self.state["view"] == "confirm")
+        self.assertEqual(self.state["total"], "$0.00")
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await self.until(lambda: self.state["placed"])
+        self.assertEqual(self.state["placed"]["points"]["balance"], 50)
+
+    async def test_typed_number_is_not_sent_to_the_model(self):
+        await self.give_points(60)
+        await self.start_voice()
+        await self.tool("a", "add_item", LATTE)
+        await self.tell("review")
+        await self.tell("find", phone="2175550142")
+        await self.until(lambda: any("60 points" in n for n in self.fake.notes()))
+        self.assertNotIn("0142", json.dumps(self.fake.received))
+
+    async def at_points(self):
+        await self.give_points(60)
+        await self.start_voice()
+        await self.tool("a", "add_item", LATTE)
+        await self.tool("f", "finish_order", {})
+        return await self.tool("m", "find_member", {"phone": "2175550142"})
+
+    async def test_wrong_member_can_be_dropped(self):
+        self.assertIn("Sam", (await self.at_points())["next"])
+        await self.tool("s", "skip_loyalty", {})
+        self.assertEqual((self.state["member"], self.state["name"]), (None, ""))
+        await self.tell("not_me")
+        await self.until(lambda: self.state["view"] == "member")
+
+    async def test_next_customer_does_not_inherit_the_last(self):
+        await self.give_points(60)
+        await self.tell("add", item="Fruit cup")
+        await self.tell("review")
+        await self.tell("find", phone="2175550142")
+        await self.until(lambda: self.state["view"] == "confirm")
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await self.until(lambda: self.state["placed"])
+        self.seen.clear()
+        await self.tell("menu", section="food")
+        await self.tell("add", item="Fruit cup")
+        await self.until(lambda: self.state["lines"])
+        self.assertEqual((self.state["member"], self.state["name"]), (None, ""))
+        self.assertTrue(any(e["type"] == "cleared" for e in self.seen))
+        await self.tell("review")
+        await self.until(lambda: self.state["view"] == "member")
+
+    async def test_no_way_of_saying_a_number_reaches_the_log(self):
+        await self.start_voice()
+        for n, text in enumerate(
+            ("my number is 217 555", "0142", "two one seven, triple five, oh one four two")
+        ):
+            await self.fake.send(
+                "conversation.item.input_audio_transcription.completed", item_id=f"u{n}", transcript=text
+            )
+        await self.tool("a", "add_item", LATTE)
+        for n, text in enumerate(("217\u2011555\u20110142?", "Area code 217, then 555, then 0142.")):
+            await self.fake.send("response.output_audio_transcript.done", item_id=f"s{n}", transcript=text)
+        await self.fake.send(
+            "response.output_audio_transcript.done", item_id="ok", transcript="2 lattes, $11.50."
+        )
+        await self.tool("f", "find_member", {"phone": "2175550142"})
+        for leak in ("217", "555", "0142", "seven", "four"):
+            self.assertNotIn(leak, self.log())
+        self.assertIn("2 lattes, $11.50.", self.log())
+
+    async def test_typing_a_name_late_approves_nothing(self):
+        await self.ready_to_place()
+        await self.tool("b", "add_item", {"item": "Fruit cup"})
+        await self.tell("name", name="Ana")
+        await self.until(lambda: self.state["name"] == "Ana")
+        self.assertFalse(any("review_id is now" in n for n in self.fake.notes()))
+
+    async def test_cannot_place_with_a_question_open(self):
+        await self.start_voice()
+        await self.tool("a", "add_item", LATTE)
+        self.assertIn("Not yet", (await self.tool("p", "place_order", {"review_id": "x"}))["error"])
+
+    async def test_talking_mid_step_carries_on_from_it(self):
+        await self.tell("add", item="Fruit cup")
+        await self.tell("review")
+        await self.start_voice()
+        self.assertIn(
+            "loyalty member", self.fake.calls[0]["session"]["instructions"].split("Current step")[1]
+        )
+        await self.tell("voice_ready")
+        await self.until(
+            lambda: any("can hear you" in n and "loyalty member" in n for n in self.fake.notes())
+        )
+
+    async def test_losing_a_reward_is_explained(self):
+        await self.at_points()
+        await self.tell("reward", choice="drink")
+        await self.until(lambda: self.state["reward"])
+        await self.tool("b", "add_item", {"item": "Fruit cup"})
+        self.assertIn("points", (await self.tool("x", "remove_item", {"line_id": 1}))["note"])
+        self.assertIn("points", self.state["notice"])
+
+    async def test_greeting(self):
+        await self.start_voice()
+        await self.tell("voice_ready")
+        await self.until(lambda: any("welcome to Spot Cafe" in n for n in self.fake.notes()))
 
     async def test_junk_from_the_page_is_ignored(self):
         for junk in (

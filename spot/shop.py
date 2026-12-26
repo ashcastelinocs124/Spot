@@ -1,6 +1,7 @@
 """Menu, order rules and storage. Nothing in here knows about voice or the web."""
 
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -8,6 +9,8 @@ import time
 MAX_QUANTITY = 20
 MAX_LINES = 30
 MAX_NAME = 40
+EARN = 10  # points for each unit bought
+REWARDS = {"drink": ("drinks", 50), "food": ("food", 100)}  # reward: (menu section, points it costs)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS item (
@@ -24,6 +27,12 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE TABLE IF NOT EXISTS order_line (
   number INTEGER NOT NULL REFERENCES orders(number), name TEXT NOT NULL, options TEXT NOT NULL,
   quantity INTEGER NOT NULL, unit_cents INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS member (
+  id INTEGER PRIMARY KEY, phone TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  points INTEGER NOT NULL DEFAULT 0 CHECK (points >= 0), joined_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS points_history (
+  member INTEGER NOT NULL REFERENCES member(id), number INTEGER NOT NULL REFERENCES orders(number),
+  change INTEGER NOT NULL, reason TEXT NOT NULL CHECK (reason IN ('earned', 'used')));
 """
 
 
@@ -39,11 +48,32 @@ def _key(text):
     return " ".join(str(text).split()).casefold()
 
 
+def clean_name(name):
+    name = " ".join(str(name).split())
+    if not name:
+        raise OrderError("A first name is needed.")
+    if len(name) > MAX_NAME:
+        raise OrderError(f"The name can be at most {MAX_NAME} characters.")
+    return name
+
+
+def clean_phone(phone):
+    match = re.fullmatch(r"\+?1?([2-9][0-9]{9})", re.sub(r"[\s().-]", "", str(phone)))
+    if not match:
+        raise OrderError("Enter a 10-digit phone number.")
+    return match[1]
+
+
 class Shop:
     def __init__(self, db_path, menu_path):
         self.db = sqlite3.connect(db_path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        columns = {c["name"] for c in self.db.execute("PRAGMA table_info(orders)")}
+        if "member" not in columns:  # a database from before loyalty points
+            self.db.execute("ALTER TABLE orders ADD COLUMN member INTEGER REFERENCES member(id)")
+        if "discount_cents" not in columns:
+            self.db.execute("ALTER TABLE orders ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0")
         self._load_menu(json.loads(menu_path.read_text()))
 
     def close(self):
@@ -112,12 +142,47 @@ class Shop:
             raise OrderError(f"{str(name)[:60]} is not on the menu.")
         return self._item(row)
 
-    def save(self, name, lines):
+    def find_member(self, phone):
+        phone = clean_phone(phone)
+        row = self.db.execute("SELECT id, name, points FROM member WHERE phone = ?", (phone,)).fetchone()
+        if row is None:
+            raise OrderError(f"There is no loyalty profile for the number ending in {phone[-4:]}.")
+        return dict(row)
+
+    def join(self, name, phone):
+        """Returns the member and whether they are new. A known number keeps its profile and name."""
+        name, phone = clean_name(name), clean_phone(phone)
         with self.db:
+            created = self.db.execute(
+                "INSERT OR IGNORE INTO member (phone, name, joined_at) VALUES (?,?,?)",
+                (phone, name, time.time()),
+            ).rowcount
+        return self.find_member(phone), created == 1
+
+    def points(self, member_id):
+        return self.db.execute("SELECT points FROM member WHERE id = ?", (member_id,)).fetchone()["points"]
+
+    def save(self, name, lines, discount=0, member_id=None, used=0, earned=0):
+        """Save the order and its points together, or neither."""
+        with self.db:
+            subtotal = sum(line["unit_cents"] * line["quantity"] for line in lines)
             number = self.db.execute(
-                "INSERT INTO orders (name, total_cents, placed_at) VALUES (?,?,?)",
-                (name, sum(l["unit_cents"] * l["quantity"] for l in lines), time.time()),
+                "INSERT INTO orders (name, total_cents, placed_at, member, discount_cents) VALUES (?,?,?,?,?)",
+                (name, subtotal - discount, time.time(), member_id, discount),
             ).lastrowid
+            if member_id is not None:
+                paid = self.db.execute(
+                    "UPDATE member SET points = points - ? + ? WHERE id = ? AND points >= ?",
+                    (used, earned, member_id, used),
+                ).rowcount
+                if not paid:
+                    raise OrderError(
+                        "There are no longer enough points for that reward, so it came off. Check the new total before placing the order."
+                    )
+                changes = [(member_id, number, -used, "used"), (member_id, number, earned, "earned")]
+                self.db.executemany(
+                    "INSERT INTO points_history VALUES (?,?,?,?)", [c for c in changes if c[2]]
+                )
             self.db.executemany(
                 "INSERT INTO order_line VALUES (?,?,?,?,?)",
                 [
@@ -174,14 +239,84 @@ class Cart:
         self.review_id = None
         self._answered = False  # has the customer done anything since the review?
         self._next_line = 1
+        self.member = None  # {"id", "name", "points"}
+        self.reward = None  # a key of REWARDS
+        self._asked = set()  # rewards the customer has been asked about
+        self._declined = set()
+        self._lost_reward = False
 
     @property
     def total(self):
-        return sum(l["unit_cents"] * l["quantity"] for l in self.lines)
+        return sum(line["unit_cents"] * line["quantity"] for line in self.lines) - self.discount
+
+    @property
+    def discount(self):
+        return self.reward_line(self.reward)["unit_cents"] if self.reward else 0
+
+    def reward_line(self, reward):
+        """The dearest line a reward could cover, or None."""
+        section = REWARDS[reward][0]
+        fits = [line for line in self.lines if line["section"] == section]
+        return max(fits, key=lambda line: line["unit_cents"], default=None)
+
+    def _affordable(self):
+        if not self.member:
+            return []
+        return [
+            r for r, (_, cost) in REWARDS.items() if self.member["points"] >= cost and self.reward_line(r)
+        ]
+
+    def offers(self):
+        """Rewards still worth asking about."""
+        return [] if self.reward else [r for r in self._affordable() if r not in self._declined]
+
+    def clear_member(self):
+        self.member, self.name = None, ""
+        self.reward, self.review_id = None, None
+        self._asked, self._declined = set(), set()
+
+    def take_lost_reward(self):
+        """True once after an edit removed the item a reward was covering."""
+        lost, self._lost_reward = self._lost_reward, False
+        return lost
+
+    def set_member(self, member):
+        self.member = member
+        self.name = member["name"]
+        self.reward, self.review_id = None, None
+        self._asked, self._declined = set(), set()
+
+    def ask_points(self):
+        """The customer is being asked about offers() now. Only what they do next can be a yes."""
+        if set(self.offers()) != self._asked:
+            self._asked = set(self.offers())
+            self._answered = False
+
+    def use_points(self, reward):
+        if reward == "none":
+            self._declined |= set(self._affordable())
+            self.reward = None
+        elif reward not in REWARDS:
+            raise OrderError("That is not a reward. The choices are drink, food or none.")
+        elif reward not in self._affordable():
+            raise OrderError(f"The points or the order don't allow a free {reward}.")
+        elif reward not in self._asked or not self._answered:
+            self._asked.add(reward)  # so a yes after this counts
+            self._answered = False
+            raise OrderError("Ask the customer if they want to use their points, then wait for a yes.")
+        else:
+            self.reward = reward
+        self.review_id = None
+        self._answered = False  # that answer is used up
 
     def _edited(self):
         self.review_id = None
-        self.placed = None
+        self._asked = set()  # the offer may have changed, so an earlier answer no longer counts
+        if self.placed:  # this starts a new order, maybe for someone else
+            self.placed = None
+            self.clear_member()
+        if self.reward and not self.reward_line(self.reward):
+            self.reward, self._lost_reward = None, True
 
     def _line(self, line_id):
         for line in self.lines:
@@ -222,7 +357,13 @@ class Cart:
             allergens |= set(choice["allergens"])
         if missing:
             raise OrderError(f"{item['name']} is not added yet. Ask the customer for: {'; '.join(missing)}.")
-        return {"name": item["name"], "options": chosen, "unit_cents": price, "allergens": sorted(allergens)}
+        return {
+            "name": item["name"],
+            "section": item["section"],
+            "options": chosen,
+            "unit_cents": price,
+            "allergens": sorted(allergens),
+        }
 
     def add(self, item_name, options=None, quantity=1):
         quantity = self._quantity(quantity)
@@ -254,11 +395,7 @@ class Cart:
         self.review_id = None
 
     def review(self, name):
-        name = " ".join(str(name).split())
-        if not name:
-            raise OrderError("A first name is needed for pickup.")
-        if len(name) > MAX_NAME:
-            raise OrderError(f"The name can be at most {MAX_NAME} characters.")
+        name = clean_name(name)
         if self.placed:
             raise OrderError(f"This order is already placed. It is number {self.placed['number']}.")
         if not self.lines:
@@ -267,6 +404,13 @@ class Cart:
         self.review_id = secrets.token_hex(4)
         self._answered = False
         return self.review_id
+
+    @property
+    def answered(self):
+        return self._answered
+
+    def await_answer(self):
+        self._answered = False
 
     def heard_customer(self):
         self._answered = True
@@ -278,10 +422,26 @@ class Cart:
             raise OrderError("The order changed or was not read back. Call review_order again first.")
         if not self._answered:
             raise OrderError("Read the order back, then wait for the customer to say yes.")
-        total = self.total
-        number = self.shop.save(self.name, self.lines)
-        self.placed = {"number": number, "name": self.name, "total_cents": total}
-        self.lines, self.name, self.review_id = [], "", None
+        total, points = self.total, None
+        if self.member:
+            units = sum(line["quantity"] for line in self.lines)
+            used = REWARDS[self.reward][1] if self.reward else 0
+            points = {"used": used, "earned": EARN * (units - bool(self.reward))}
+            try:
+                number = self.shop.save(
+                    self.name, self.lines, self.discount, self.member["id"], used, points["earned"]
+                )
+            except OrderError:  # another page spent them first
+                self.reward, self.review_id = None, None
+                self.member["points"] = self.shop.points(self.member["id"])
+                raise
+            points["balance"] = self.member["points"] = self.shop.points(self.member["id"])
+        else:
+            number = self.shop.save(self.name, self.lines)
+        self.placed = {"number": number, "name": self.name, "total_cents": total, "points": points}
+        self.lines, self.review_id, self.reward = [], None, None
+        self.name = self.member["name"] if self.member else ""
+        self._asked, self._declined = set(), set()
         return number
 
     def summary(self):
@@ -298,6 +458,8 @@ class Cart:
                 }
                 for l in self.lines
             ],
+            "member": self.member and {"name": self.member["name"], "points": self.member["points"]},
+            "free": self.reward and self.reward_line(self.reward)["name"],
             "total": money(self.total),
             "name": self.name or None,
         }

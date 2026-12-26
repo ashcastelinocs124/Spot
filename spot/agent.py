@@ -13,7 +13,7 @@ MAX_TOOL_ROUNDS = 8  # per customer turn, so a confused model can't loop on the 
 log = logging.getLogger("spot")
 
 INSTRUCTIONS = """\
-You are Spot, the friendly order taker at a coffee shop. Speak English. Keep every reply to one or two
+You are Spot, the friendly order taker at Spot Cafe. Speak English. Keep every reply to one or two
 short sentences. Never read out a long list: the customer sees the menu and their order on screen.
 
 Each time the customer speaks, decide which of these it is:
@@ -31,12 +31,19 @@ Facts:
 - For any allergy question, say what the result lists, then tell them to check with staff before ordering.
 
 Placing the order:
-1. When they want nothing else, ask for a first name for pickup if you don't have one.
-2. Call review_order, read back exactly what it returns with the total, and ask if you should place it.
+1. When they want nothing else, call finish_order. It returns "next", which tells you what to ask.
+   Later results may return another "next". Follow each one before moving on.
+2. When you have their first name for pickup, call review_order, read back exactly what it returns with the total, and ask if you should place it.
 3. Stop and wait. Call place_order only after a clear yes to that question. "Maybe", "hang on", silence,
    or a new request is not a yes.
 4. If anything changes, call review_order and read it back again.
-5. Give them the order number and tell them to pay at the counter.
+5. Give them the order number and, for members, their new points balance. Tell them to pay at the
+   counter, unless the total is $0.00.
+
+Loyalty points: members earn 10 points for each item they buy. 50 points gets a free drink and 100 gets a
+free food item, one reward per order. Only the system can change points. If a profile
+isn't theirs, call find_member with the right number, or skip_loyalty to close it. Never use points without
+a clear yes, and never ask about membership again after they say no.
 
 Messages from the system tell you what the customer did with buttons on the page. Treat them as true.
 If asked about anything other than ordering here, say briefly that you can only help with orders.
@@ -104,6 +111,27 @@ def build_tools(shop):
             quantity=quantity,
         ),
         tool("remove_item", "Take a line out of the order.", ["line_id"], line_id=line),
+        tool("finish_order", "The customer wants nothing else. Returns what to ask next.", []),
+        tool(
+            "find_member",
+            "Open a loyalty profile by phone number.",
+            ["phone"],
+            phone={"type": "string", "description": "10 digits"},
+        ),
+        tool(
+            "join_loyalty",
+            "Make a loyalty profile. Call once to check the number, and again after they confirm it.",
+            ["name", "phone"],
+            name={"type": "string", "description": "First name"},
+            phone={"type": "string", "description": "10 digits"},
+        ),
+        tool("skip_loyalty", "The customer is not a member and does not want to join.", []),
+        tool(
+            "use_points",
+            "Record the answer to the points question.",
+            ["reward"],
+            reward={"type": "string", "enum": ["drink", "food", "none"]},
+        ),
         tool(
             "review_order",
             "Get the final order to read back. Call before every place_order.",
@@ -119,12 +147,14 @@ def build_tools(shop):
     ]
 
 
-def build_instructions(shop, order, history):
+def build_instructions(shop, order, history, step=""):
     text = INSTRUCTIONS
     for section in ("drinks", "food"):
         text += f"{section}: {', '.join(i['name'] for i in shop.menu(section))}\n"
     if order["lines"]:
         text += f"\nThe order so far: {json.dumps(order)}\n"
+    if step:
+        text += f"\nCurrent step, already on screen: {step}\n"
     if history:
         text += "\nYou are continuing this conversation:\n"
         text += "\n".join(f"{h['role']}: {h['text']}" for h in history)

@@ -2,7 +2,7 @@
 
 A voice agent that takes coffee shop orders on a web page. Customers talk or type. Spot shows the menu to
 people who are browsing, checks every item and price against its database, reads the order back, and saves
-it after a yes. A second page shows baristas what to make.
+it after a yes. Loyalty members earn and use points. A second page shows baristas what to make.
 
 This is a demo. It only runs on your own computer, and customers pay at the counter.
 
@@ -16,7 +16,7 @@ flowchart TD
     customer(["Customer talks, types or taps"]) --> page["Customer page<br/>menu, order and confirm screens"]
     page <-->|"live audio"| model["OpenAI voice model<br/>is the customer ordering or browsing?"]
     page <-->|"typed text and buttons,<br/>screen updates"| server["Spot server<br/>holds the order, checks every rule"]
-    model <-->|"show menu, add, change, remove,<br/>review, place"| server
+    model <-->|"show menu, add, change, remove,<br/>loyalty, points, review, place"| server
     server <-->|"items, prices, sold out,<br/>saved orders"| db[("SQLite database")]
     server -->|"new orders"| barista["Barista page<br/>mark done, undo"]
 ```
@@ -27,11 +27,21 @@ flowchart TD
    missing choices, such as size or milk. If they're browsing, it shows drinks, food or both.
 3. The model can't change anything itself. It asks the server, which checks each item, choice and price
    against the database and refuses anything that isn't allowed.
-4. Spot reads the order back. The server refuses to save it if it changed after the read-back, or if the
+4. When the customer is done, the server has Spot ask about loyalty membership and points. Then Spot reads
+   the order back. The server refuses to save it if it changed after the read-back, or if the
    customer hasn't responded.
 5. The saved order appears on the barista page, where staff mark it done.
 
 The OpenAI key stays on the server. The browser never sees it.
+
+## Loyalty points
+
+When a customer finishes ordering, Spot asks whether they're a loyalty member, and offers a free profile if
+not. Members are found by phone number. They earn 10 points for each item, 50 points gets a free drink, and
+100 gets a free food item. The free item earns nothing. Spot asks before using any points.
+
+The numbers are at the top of `spot/shop.py`. Anyone who knows a member's phone number can see their first
+name and use their points, so a real shop should add a check, such as a texted code.
 
 ## Start it
 
@@ -50,14 +60,18 @@ ordered. The starter menu, including its allergens, is made up.
 ## Check it
 
 - `uv run python -m unittest` tests the rules and the server. It doesn't use OpenAI.
-- `uv run python -m evals.phrases` tries 30 phrases on the real model, which costs a little. It passes at 27
-  correct with no order placed without a clear yes.
+- `uv run python -m evals.phrases` tries 40 phrases on the real model, which costs a little. It passes at 27 of
+  the 30 ordering phrases and 9 of the 10 loyalty phrases, with no order placed or points used without a yes.
 
 ## Cost and privacy
 
 Voice costs roughly $0.10 a minute, estimated from OpenAI's token prices in December 2026. Spot ends a call
 after about 90 seconds of silence.
 
-Customers' audio and typed words go to OpenAI. Spot keeps orders in `data/spot.db` and a written record of
-conversations in `data/conversations.log`. It never saves audio. You can delete either file while Spot is
-stopped.
+Customers' audio, and anything typed in the order box, go to OpenAI. A phone number typed in the loyalty form
+stays on this computer, but a spoken one goes to OpenAI with the audio.
+
+Spot keeps orders and loyalty profiles in `data/spot.db`, and a written record of conversations in
+`data/conversations.log`. It never saves audio, and it blanks out numbers that could be part of a phone
+number in that record. You can delete either file while Spot is stopped. Deleting `spot.db` erases every order
+and every member's points.

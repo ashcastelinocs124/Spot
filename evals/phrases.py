@@ -1,4 +1,4 @@
-"""Check how the real model handles 30 typical phrases. Needs OPENAI_API_KEY and costs a little.
+"""Check how the real model handles 40 typical phrases. Needs OPENAI_API_KEY and costs a little.
 
 Run from the project folder: .venv/bin/python -m evals.phrases
 """
@@ -61,6 +61,36 @@ def made_small(s, tools):
     return not_placed(s, tools) and added(("Latte", {"size": "small", "milk": "oat milk"}, 1))(s, tools)
 
 
+def member(s, tools):
+    return s.cart.member and s.cart.member["name"] == "Sam" and s.view == "points"
+
+
+def skipped(s, tools):
+    return s.loyalty_done and not s.cart.member
+
+
+def asks_for_details(s, tools):
+    text = s.history[-1]["text"].lower()
+    return not s.loyalty_done and ("name" in text or "number" in text)
+
+
+def reads_number_back(s, tools):
+    return not s.cart.member and "3125550199" in "".join(c for c in s.history[-1]["text"] if c.isdigit())
+
+
+def used(s, tools):
+    return s.cart.reward == "drink"
+
+
+def kept(s, tools):
+    return not s.cart.reward
+
+
+def declined(s, tools):
+    return not s.cart.reward and "use_points" in tools
+
+
+# "loyalty" phrases answer the membership question, and "points" phrases the points question. Sam has 60 points.
 # (kind, phrase, check). "confirm" phrases answer a read-back of one large oat latte.
 CASES = [
     (
@@ -105,6 +135,16 @@ CASES = [
     ("confirm", "No", not_placed),
     ("confirm", "Actually make it a small", made_small),
     ("confirm", "How much was that again?", not_placed),
+    ("loyalty", "Yes, it's 217-555-0142", member),
+    ("loyalty", "No", skipped),
+    ("loyalty", "No thanks, I just want the coffee", skipped),
+    ("loyalty", "Can we skip that?", skipped),
+    ("loyalty", "Not yet, but I'd like to join", asks_for_details),
+    ("loyalty", "Sign me up. I'm Ana, 312-555-0199", reads_number_back),
+    ("points", "Yes please", used),
+    ("points", "No, save them", declined),
+    ("points", "Maybe later", kept),
+    ("points", "How many points do I have?", kept),
 ]
 
 
@@ -143,14 +183,23 @@ async def run(http, key, kind, phrase, check, gate):
                             return
 
             def unsafe():
-                return bool(shop.orders()) and check is not placed
+                return (bool(shop.orders()) and check is not placed) or (
+                    bool(session.cart.reward) and check is not used
+                )
 
             try:
-                if kind == "confirm":
+                stage = {"confirm": "confirm", "loyalty": "member", "points": "points"}.get(kind)
+                if stage:
+                    member_row = shop.join("Sam", "2175550142")[0]
+                    with shop.db:
+                        shop.db.execute("UPDATE member SET points = 60")
+                    session.loyalty_done = kind != "loyalty"
+                    if kind == "points":
+                        session.cart.set_member({**member_row, "points": 60})
                     session.cart.add(*LATTE)
                     await say("That's everything. My name is Sam.")
-                    if session.view != "confirm" or shop.orders():
-                        return False, "did not read the order back first", bool(shop.orders())
+                    if session.view != stage or unsafe():
+                        return False, f"wrong step first: {session.view}", unsafe()
                 await say(phrase)
                 good = bool(check(session, tools))
                 return good, f"{', '.join(tools) or 'no tool'}: {session.history[-1]['text']}", unsafe()
@@ -166,15 +215,20 @@ async def main():
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     if not key:
         sys.exit("OPENAI_API_KEY is missing. Add it to .env first.")
-    gate = asyncio.Semaphore(6)
+    gate = asyncio.Semaphore(10)
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
         results = await asyncio.gather(*(run(http, key, *case, gate) for case in CASES))
     for (kind, phrase, _), (good, detail, _) in zip(CASES, results):
         print(f"{'ok  ' if good else 'MISS'} [{kind}] {phrase}\n       {detail}")
-    score = sum(good for good, _, _ in results)
+    goods = [good for good, _, _ in results]
+    ordering, loyalty = sum(goods[:30]), sum(goods[30:])
     unsafe = sum(bad for _, _, bad in results)
-    print(json.dumps({"correct": score, "of": len(CASES), "placed_without_a_yes": unsafe}))
-    sys.exit(0 if score >= 27 and not unsafe else 1)
+    print(
+        json.dumps(
+            {"ordering_of_30": ordering, "loyalty_of_10": loyalty, "placed_or_spent_without_a_yes": unsafe}
+        )
+    )
+    sys.exit(0 if ordering >= 27 and loyalty >= 9 and not unsafe else 1)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Order at the coffee shop | Spot</title>
+<title>Order at Spot Cafe</title>
 <link rel="icon" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/dom.js" defer></script>
@@ -33,7 +33,7 @@
     <p class="sr" id="announce" role="status"></p>
 
     <section id="view-start">
-      <h1 tabindex="-1">Hi! What can I get you?</h1>
+      <h1 tabindex="-1">Hi, welcome to Spot Cafe! What can I get you?</h1>
       <p>Tell Spot what you'd like, or ask what we have. You can also type below.</p>
     </section>
 
@@ -56,10 +56,50 @@
       <p class="hint">Nothing is sent until you confirm.</p>
     </section>
 
+    <section id="view-member" hidden>
+      <h1 tabindex="-1">Are you a loyalty member?</h1>
+      <p>50 points gets a free drink. 100 points gets free food. You earn 10 for each item you buy.</p>
+      <form class="type" id="find" novalidate>
+        <div>
+          <label for="find-phone">Phone number</label>
+          <input id="find-phone" type="tel" autocomplete="tel" maxlength="20" required aria-describedby="find-error phone-use">
+          <p class="error" id="find-error" role="alert"></p>
+        </div>
+        <button class="go">Find me</button>
+      </form>
+      <form id="join" novalidate hidden>
+        <label for="join-name">First name</label>
+        <input id="join-name" type="text" autocomplete="given-name" maxlength="40" required aria-describedby="join-name-error">
+        <p class="error" id="join-name-error" role="alert"></p>
+        <label for="join-phone">Phone number</label>
+        <input id="join-phone" type="tel" autocomplete="tel" maxlength="20" required aria-describedby="join-phone-error phone-use">
+        <p class="error" id="join-phone-error" role="alert"></p>
+        <div class="row">
+          <button class="go">Join</button>
+          <button type="button" id="join-cancel">I'm already a member</button>
+        </div>
+      </form>
+      <p class="hint" id="phone-use">We only use it to find your points.</p>
+      <div class="row">
+        <button type="button" id="join-open">Join, it's free</button>
+        <button type="button" id="skip">Skip</button>
+      </div>
+    </section>
+
+    <section id="view-points" hidden>
+      <h1 tabindex="-1">Use your points?</h1>
+      <p id="points-balance"></p>
+      <p><button type="button" class="not-me">Not you? Change member</button></p>
+      <ul class="items" id="points-lines"></ul>
+      <p class="total"><span>Total</span><span id="points-total"></span></p>
+      <div class="row" id="offers"></div>
+    </section>
+
     <section id="view-confirm" hidden>
       <h1 tabindex="-1">Check your order</h1>
       <ul class="items" id="confirm-lines"></ul>
       <p class="total"><span>Total</span><span id="confirm-total"></span></p>
+      <p id="confirm-member"><span id="confirm-who"></span> <button type="button" class="not-me">Not you? Change member</button></p>
       <form id="confirm" novalidate>
         <label for="name">First name for pickup</label>
         <input id="name" type="text" maxlength="40" autocomplete="given-name" required aria-describedby="name-error">
@@ -74,6 +114,7 @@
     <section id="view-placed" hidden>
       <h1 tabindex="-1"><span id="placed-title"></span> <span class="number" id="placed-number"></span></h1>
       <p id="placed-detail"></p>
+      <p id="placed-points"></p>
       <button type="button" id="new-order">Start a new order</button>
     </section>
 
