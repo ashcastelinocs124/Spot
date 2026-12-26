@@ -1,0 +1,360 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from spot.server import make_app
+from tests.fake_openai import FakeOpenAI
+
+KEY = "sk-test-secret"
+LATTE = {"item": "Latte", "options": {"size": "large", "milk": "oat milk"}}
+
+
+class ServerTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.fake = FakeOpenAI()
+        self.openai = TestServer(self.fake.app)
+        await self.openai.start_server()
+        self.addAsyncCleanup(self.openai.close)
+        self.seen = []
+        self.state = {}
+        await self.start()
+
+    async def start(self, key=KEY, **timing):
+        app = make_app(Path(self.dir.name), key, str(self.openai.make_url("")).rstrip("/"), **timing)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.page = await self.client.ws_connect("/ws")
+        self.reader = asyncio.create_task(self.read(self.page))
+        self.addCleanup(self.reader.cancel)
+        await self.until(lambda: self.state)
+
+    async def read(self, page):
+        async for msg in page:
+            self.assertNotIn(KEY, msg.data)
+            event = json.loads(msg.data)
+            self.seen.append(event)
+            if event["type"] == "state":
+                self.state = event
+
+    async def until(self, check):
+        for _ in range(300):
+            if check():
+                return
+            await asyncio.sleep(0.01)
+        self.fail(f"timed out; state {self.state}; model got {[e['type'] for e in self.fake.received]}")
+
+    async def tell(self, type_, **fields):
+        await self.page.send_json({"type": type_, **fields})
+
+    async def start_voice(self):
+        await self.tell("offer", sdp="v=0 offer\r\n")
+        await self.until(lambda: self.state["mode"] == "voice")
+
+    async def tool(self, call_id, name, args):
+        await self.fake.send("response.created")
+        await self.fake.done((call_id, name, args))
+        await self.until(lambda: call_id in self.fake.outputs())
+        return self.fake.outputs()[call_id]
+
+    async def test_voice_call_setup(self):
+        await self.start_voice()
+        call = self.fake.calls[0]
+        self.assertEqual(call["sdp"], "v=0 offer\r\n")
+        self.assertEqual(call["auth"], f"Bearer {KEY}")
+        self.assertEqual(call["session"]["model"], "gpt-realtime-2.1")
+        self.assertEqual(call["session"]["output_modalities"], ["audio"])
+        self.assertEqual(self.fake.sockets, ["call_id=rtc_1"])
+        transcription = call["session"]["audio"]["input"]["transcription"]
+        self.assertEqual(transcription, {"model": "gpt-transcribe", "languages": ["en"]})
+        self.assertTrue(any(e["type"] == "answer" and e["sdp"] == "v=0 answer" for e in self.seen))
+        self.assertEqual(self.fake.count("response.create"), 0)  # greet only once audio can be heard
+        await self.tell("voice_ready")
+        await self.until(lambda: self.fake.count("response.create") == 1)
+
+    async def test_spoken_order_end_to_end(self):
+        await self.start_voice()
+        out = await self.tool("c1", "add_item", LATTE)
+        self.assertEqual(out["order"]["total"], "$5.75")
+        self.assertEqual(self.state["lines"][0]["name"], "Latte")
+        review = await self.tool("c2", "review_order", {"name": "Sam"})
+        self.assertEqual(self.state["view"], "confirm")
+        early = await self.tool("c3", "place_order", {"review_id": review["review_id"]})
+        self.assertIn("wait", early["error"])
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u1")
+        placed = await self.tool("c4", "place_order", {"review_id": review["review_id"]})
+        self.assertEqual(placed["order_number"], 1)
+        await self.until(lambda: self.state["view"] == "placed")
+        orders = await (await self.client.get("/api/orders")).json()
+        self.assertEqual([(o["number"], o["name"]) for o in orders], [(1, "Sam")])
+
+    async def test_browsing_shows_the_menu_and_keeps_the_order(self):
+        await self.start_voice()
+        await self.tool("c1", "add_item", LATTE)
+        out = await self.tool("c2", "show_menu", {"section": "food"})
+        self.assertIn("Blueberry muffin", [i["name"] for i in out["items"]])
+        self.assertEqual((self.state["view"], self.state["menu"]["section"]), ("menu", "food"))
+        self.assertEqual(self.state["total"], "$5.75")
+        out = await self.tool(
+            "c3", "show_menu", {"section": "drinks", "tags": ["cold", "decaf", "not sweet"]}
+        )
+        self.assertIn("Nothing matches", out["note"])
+        self.assertTrue(out["items"])
+        log = (Path(self.dir.name) / "conversations.log").read_text()
+        self.assertIn('"show_menu"', log)
+
+    async def test_bad_tool_calls_are_answered_not_fatal(self):
+        await self.start_voice()
+        self.assertIn("error", await self.tool("c1", "no_such_tool", {}))
+        self.assertIn("error", await self.tool("c2", "add_item", {"options": 3}))
+        self.assertIn("error", await self.tool("c3", "add_item", {"item": "Latte", "options": [1]}))
+        self.assertIn("error", await self.tool("c4", "show_menu", {"section": "food", "tags": 5}))
+        self.assertEqual(self.state["lines"], [])
+
+    async def test_interrupted_tool_call_is_not_run(self):
+        await self.start_voice()
+        await self.fake.done(("c1", "add_item", LATTE), status="cancelled")
+        await self.until(lambda: "c1" in self.fake.outputs())
+        self.assertIn("interrupted", self.fake.outputs()["c1"]["error"])
+        self.assertEqual(self.state["lines"], [])
+
+    async def test_one_response_at_a_time(self):
+        await self.start_voice()
+        await self.tell("voice_ready")
+        await self.until(lambda: self.fake.count("response.create") == 1)
+        await self.tell("text", text="hello")
+        await self.until(lambda: self.fake.count("conversation.item.create") == 2)
+        self.assertEqual(self.fake.count("response.create"), 1)
+        await self.fake.done()
+        await self.until(lambda: self.fake.count("response.create") == 2)
+
+    async def test_buttons_tell_the_model(self):
+        await self.start_voice()
+        await self.tool("c1", "add_item", LATTE)
+        await self.tell("quantity", line=1, quantity=3)
+        await self.until(lambda: self.state["total"] == "$17.25")
+        await self.until(lambda: any("$17.25" in n for n in self.fake.notes()))
+        await self.tell("add", item="Cappuccino")
+        await self.until(lambda: any("size" in n for n in self.fake.notes()))
+        self.assertEqual(len(self.state["lines"]), 1)
+
+    async def test_typing_without_a_microphone(self):
+        await self.tell("text", text="a fruit cup please")
+        await self.until(lambda: self.fake.count("response.create") == 1)
+        self.assertEqual(self.fake.sockets, ["model=gpt-realtime-2.1"])
+        self.assertEqual(self.fake.received[0]["session"]["output_modalities"], ["text"])
+        await self.fake.send("response.output_text.done", item_id="a1", text="One fruit cup.")
+        await self.until(lambda: any(e.get("text") == "One fruit cup." for e in self.seen))
+
+    async def test_dropped_call_keeps_the_order_and_typing_resumes_it(self):
+        await self.start_voice()
+        await self.tool("c1", "add_item", LATTE)
+        await self.fake.ws.close()
+        await self.until(lambda: self.state["mode"] == "idle")
+        self.assertIn("dropped", self.state["notice"])
+        self.assertTrue(any(e["type"] == "hangup" for e in self.seen))
+        self.fake.received.clear()
+        await self.tell("text", text="and a muffin")
+        await self.until(lambda: self.fake.received)
+        self.assertIn("Latte", self.fake.received[0]["session"]["instructions"])
+
+    async def test_outage_locks_the_order_until_retry(self):
+        await self.tell("add", item="Fruit cup")
+        await self.until(lambda: self.state["lines"])
+        self.fake.status = 500
+        await self.tell("offer", sdp="v=0")
+        await self.until(lambda: self.state["offline"])
+        self.assertIn("order at the counter", self.state["notice"])
+        self.assertTrue(any(e["type"] == "hangup" for e in self.seen))  # lets go of the microphone
+        await self.tell("remove", line=1)
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await asyncio.sleep(0.1)
+        self.assertEqual((len(self.state["lines"]), self.state["placed"]), (1, None))
+        self.fake.status = 201
+        await self.tell("retry")
+        await self.until(lambda: not self.state["offline"])
+
+    async def test_missing_key_is_an_outage(self):
+        self.state = {}
+        await self.start(key="")
+        self.assertTrue(self.state["offline"])
+
+    async def test_place_button(self):
+        await self.tell("add", item="Fruit cup")
+        await self.until(lambda: self.state["lines"])
+        old = self.state["version"]
+        await self.tell("quantity", line=1, quantity=2)
+        await self.until(lambda: self.state["total"] == "$9.50")
+        await self.tell("review")
+        await self.until(lambda: self.state["view"] == "confirm")
+        await self.tell("place", version=old, name="Sam")
+        await self.until(lambda: "changed" in self.state["notice"])
+        await self.tell("place", version=self.state["version"], name=" ")
+        await self.until(lambda: "name" in self.state["notice"])
+        for _ in range(2):  # a double click
+            await self.tell("place", version=self.state["version"], name="Sam")
+        await self.until(lambda: self.state["placed"])
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(await (await self.client.get("/api/orders")).json()), 1)
+        self.assertEqual(self.state["placed"]["number"], 1)
+
+    async def test_silence_asks_then_ends_the_call(self):
+        self.state = {}
+        await self.start(ask_after=0.1, end_after=0.3, tick=0.02)
+        await self.start_voice()
+        await self.until(lambda: any("still there" in n for n in self.fake.notes()))
+        await self.fake.done()
+        await self.until(lambda: self.state["mode"] == "idle")
+        self.assertIn("quiet", self.state["notice"])
+
+    async def test_failed_replies_become_an_outage(self):
+        await self.start_voice()
+        await self.fake.done(status="failed")
+        await self.until(lambda: "again" in self.state["notice"])
+        await self.fake.done(status="failed")
+        await self.until(lambda: self.state["offline"])
+
+    async def ready_to_place(self):
+        await self.start_voice()
+        await self.tool("add", "add_item", LATTE)
+        return (await self.tool("review", "review_order", {"name": "Sam"}))["review_id"]
+
+    async def assert_not_placed(self, review_id):
+        out = await self.tool("place", "place_order", {"review_id": review_id})
+        self.assertIn("error", out)
+        self.assertIsNone(self.state["placed"])
+
+    async def test_reconnected_audio_is_not_a_yes(self):
+        review = await self.ready_to_place()
+        for _ in range(3):
+            await self.tell("voice_ready")
+        await self.assert_not_placed(review)
+        self.assertEqual(sum("can hear you" in n for n in self.fake.notes()), 1)
+
+    async def test_late_empty_transcript_is_not_a_yes(self):
+        review = await self.ready_to_place()
+        await self.fake.send(
+            "conversation.item.input_audio_transcription.completed", item_id="u0", transcript=" "
+        )
+        await self.assert_not_placed(review)
+
+    async def test_leaving_the_confirm_screen_withdraws_the_review(self):
+        review = await self.ready_to_place()
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u1")
+        await self.tell("order")
+        await self.until(lambda: self.state["view"] == "order")
+        await self.assert_not_placed(review)
+        self.assertTrue(any("not ready to place" in n for n in self.fake.notes()))
+
+    async def test_ended_call_cannot_place(self):
+        review = await self.ready_to_place()
+        await self.fake.send("input_audio_buffer.speech_started", item_id="u1")
+        self.fake.hangup_delay = 0.3
+        await self.tell("stop")
+        await self.until(lambda: self.state["mode"] == "idle")
+        await self.fake.done(("late", "place_order", {"review_id": review}))
+        await asyncio.sleep(0.4)
+        self.assertIsNone(self.state["placed"])
+
+    async def test_saying_yes_and_pressing_place_agree(self):
+        review = await self.ready_to_place()
+        await self.tell("place", version=self.state["version"], name="Sam")
+        await self.until(lambda: self.state["placed"])
+        self.assertEqual((await self.tool("p", "place_order", {"review_id": review}))["order_number"], 1)
+        self.assertIn("already placed", (await self.tool("r", "review_order", {"name": "Sam"}))["error"])
+        self.assertEqual(self.state["placed"]["number"], 1)
+
+    async def test_model_can_quote_choices(self):
+        await self.start_voice()
+        out = await self.tool("c", "show_menu", {"section": "drinks"})
+        oat = next(c for c in out["items"][0]["options"]["milk"] if c["name"] == "oat milk")
+        self.assertEqual((oat["adds"], oat["contains"]), ("$0.75", ["oats"]))
+
+    async def test_refused_reply_does_not_jam_typing(self):
+        await self.tell("text", text="hi")
+        await self.until(lambda: self.fake.count("response.create") == 1)
+        sent = next(e for e in self.fake.received if e["type"] == "response.create")
+        await self.fake.send(
+            "error", error={"code": "rate_limit", "message": "x", "event_id": sent["event_id"]}
+        )
+        await self.until(lambda: "again" in self.state["notice"])
+        await self.tell("text", text="hi again")
+        await self.until(lambda: self.fake.count("response.create") == 2)
+
+    async def test_refused_setup_is_an_outage(self):
+        await self.tell("text", text="hi")
+        await self.until(lambda: self.fake.received)
+        await self.fake.send(
+            "error", error={"code": "bad", "message": "x", "event_id": self.fake.received[0]["event_id"]}
+        )
+        await self.until(lambda: self.state["offline"])
+
+    async def test_lost_connections_are_explained(self):
+        await self.tell("text", text="hi")
+        await self.until(lambda: self.fake.count("response.create") == 1)
+        await self.fake.ws.close()
+        await self.until(lambda: "send that again" in self.state["notice"])
+        await self.start_voice()
+        await self.tell("call_failed")
+        await self.until(lambda: "dropped" in self.state["notice"])
+
+    async def test_order_number_survives_a_look_at_the_menu(self):
+        await self.test_place_button()
+        await self.tell("menu", section="both")
+        await self.until(lambda: self.state["view"] == "menu")
+        await self.tell("order")
+        await self.until(lambda: self.state["view"] == "placed")
+
+    async def test_cut_off_reply_is_not_silent(self):
+        await self.start_voice()
+        await self.fake.done(("c1", "add_item", LATTE), status="incomplete")
+        await self.until(lambda: "again" in self.state["notice"])
+        self.assertEqual(self.state["lines"], [])
+
+    async def test_long_tool_chain_ends_with_words(self):
+        await self.start_voice()
+        for n in range(9):
+            await self.tool(f"c{n}", "add_item", {"item": "Fruit cup"})
+        await self.until(lambda: self.fake.received[-1]["type"] == "response.create")
+        self.assertEqual(self.fake.received[-1]["response"]["tool_choice"], "none")
+
+    async def test_junk_from_the_page_is_ignored(self):
+        for junk in (
+            "nope",
+            "[]",
+            "{}",
+            '{"type":"quantity","line":"x"}',
+            '{"type":"text","text":7}',
+            '{"type":"offer"}',
+            '{"type":"add","item":{}}',
+            '{"type":"place"}',
+        ):
+            await self.page.send_str(junk)
+        await self.tell("add", item="Fruit cup")
+        await self.until(lambda: self.state["lines"])
+
+    async def test_foreign_sites_are_refused(self):
+        evil = {"Origin": "http://evil.example"}
+        self.assertEqual((await self.client.get("/ws", headers=evil)).status, 403)
+        self.assertEqual(
+            (await self.client.post("/api/orders/1", json={"done": True}, headers=evil)).status, 403
+        )
+        self.assertEqual((await self.client.get("/api/orders", headers={"Host": "evil.example"})).status, 403)
+
+    async def test_barista_done_and_undo(self):
+        await self.test_place_button()
+        for done, left in ((True, 0), (False, 1)):
+            self.assertEqual((await self.client.post("/api/orders/1", json={"done": done})).status, 200)
+            self.assertEqual(len(await (await self.client.get("/api/orders")).json()), left)
+        self.assertEqual((await self.client.post("/api/orders/9", json={"done": True})).status, 404)
+        self.assertEqual((await self.client.post("/api/orders/1", data="x")).status, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

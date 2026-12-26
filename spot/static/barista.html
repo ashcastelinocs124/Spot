@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orders to make | Spot</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/dom.js" defer></script>
+<script src="/static/barista.js" defer></script>
+</head>
+<body>
+<header>
+  <h1 tabindex="-1" id="title">Orders to make</h1>
+  <p id="count" role="status"></p>
+</header>
+<main>
+  <p class="notice" id="notice" role="alert"></p>
+  <div class="row done">
+    <span id="done-text" role="status"></span>
+    <button type="button" id="undo" hidden>Undo</button>
+  </div>
+  <p id="empty" hidden>No orders waiting. New ones appear here by themselves.</p>
+  <ol class="queue" id="queue"></ol>
+</main>
+</body>
+</html>

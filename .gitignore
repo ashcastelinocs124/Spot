@@ -1,0 +1,12 @@
+CLAUDE.md
+AGENTS.md
+docs/superpowers/
+docs/plans/
+*-spec.md
+*-plan.md
+.env
+.venv/
+data/
+__pycache__/
+.superpowers/
+.a11y-history/

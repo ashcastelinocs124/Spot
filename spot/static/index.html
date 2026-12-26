@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order at the coffee shop | Spot</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/dom.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to your order</a>
+<header>
+  <span class="logo">Spot</span>
+  <button type="button" id="menu-toggle">View menu</button>
+</header>
+<main id="main">
+  <div class="panel customer">
+    <p class="notice" id="notice" role="alert"></p>
+    <button type="button" id="retry" hidden>Try again</button>
+
+    <div class="voice row" id="voice-bar" hidden>
+      <span id="voice-state" role="status"></span>
+      <button type="button" id="mute">Mute microphone</button>
+      <button type="button" id="stop">End call</button>
+    </div>
+
+    <div id="said" hidden>
+      <p class="hint">Spot says</p>
+      <p class="say" id="say"></p>
+    </div>
+    <p class="sr" id="announce" role="status"></p>
+
+    <section id="view-start">
+      <h1 tabindex="-1">Hi! What can I get you?</h1>
+      <p>Tell Spot what you'd like, or ask what we have. You can also type below.</p>
+    </section>
+
+    <section id="view-menu" hidden>
+      <h1 tabindex="-1" id="menu-title">Menu</h1>
+      <div class="row" role="group" aria-label="Menu section" id="sections">
+        <button type="button" data-section="drinks">Drinks</button>
+        <button type="button" data-section="food">Food</button>
+        <button type="button" data-section="both">Everything</button>
+      </div>
+      <ul class="items" id="menu-items"></ul>
+      <p class="total"><span id="menu-count"></span><span id="menu-total"></span></p>
+    </section>
+
+    <section id="view-order" hidden>
+      <h1 tabindex="-1">Your order</h1>
+      <p id="empty">Nothing here yet.</p>
+      <ul class="items" id="lines"></ul>
+      <p class="total"><span>Total</span><span id="total"></span></p>
+      <p class="hint">Nothing is sent until you confirm.</p>
+    </section>
+
+    <section id="view-confirm" hidden>
+      <h1 tabindex="-1">Check your order</h1>
+      <ul class="items" id="confirm-lines"></ul>
+      <p class="total"><span>Total</span><span id="confirm-total"></span></p>
+      <form id="confirm" novalidate>
+        <label for="name">First name for pickup</label>
+        <input id="name" type="text" maxlength="40" autocomplete="given-name" required aria-describedby="name-error">
+        <p class="error" id="name-error" role="alert"></p>
+        <div class="row">
+          <button class="go" id="place">Place order</button>
+          <button type="button" id="change">Change something</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="view-placed" hidden>
+      <h1 tabindex="-1"><span id="placed-title"></span> <span class="number" id="placed-number"></span></h1>
+      <p id="placed-detail"></p>
+      <button type="button" id="new-order">Start a new order</button>
+    </section>
+
+    <div class="row" id="actions">
+      <button type="button" class="go" id="review" hidden>Review order</button>
+      <button type="button" id="talk">Start talking</button>
+      <button type="button" id="history-toggle" aria-expanded="false" aria-controls="history" hidden>Show conversation</button>
+    </div>
+    <ul class="talk" id="history" hidden></ul>
+
+    <form class="type" id="type">
+      <div>
+        <label for="text">Or type your order</label>
+        <input id="text" type="text" maxlength="500" autocomplete="off">
+      </div>
+      <button id="send">Send</button>
+    </form>
+    <p class="hint">When you talk or type, your words go to OpenAI so Spot can understand them. Spot keeps a written record on this computer, not a recording.</p>
+  </div>
+</main>
+<noscript><p>Spot needs JavaScript. Please order at the counter.</p></noscript>
+</body>
+</html>
