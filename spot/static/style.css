@@ -38,11 +38,16 @@ input[aria-invalid="true"] { border: 2px solid var(--alert); }
 .hint { color: var(--soft); font-size: .95rem; }
 .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
 
+.between { justify-content: space-between; }
+.box { border: 2px solid var(--green); border-radius: 10px; padding: 1rem; }
+.box > * + * { margin-top: .6rem; }
+
 .voice { background: var(--sun); border-radius: 8px; padding: .6rem .9rem; font-weight: 700; }
 .voice span { flex: 1 1 12rem; }
 .voice button { border-color: var(--ink); color: var(--ink); }
 .say { font-size: 1.7rem; line-height: 1.3; font-weight: 600; }
 
+.type .error { margin-top: .4rem; }
 .type .error:empty, form .error:empty { display: none; }
 form > * + label { margin-top: .85rem; }
 .items li { padding: .75rem 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .1rem 1rem; }
@@ -50,12 +55,12 @@ form > * + label { margin-top: .85rem; }
 .items .detail { grid-column: 1; color: var(--soft); }
 .items .price { text-align: right; }
 .items .row { grid-column: 1 / -1; margin-top: .5rem; }
-.customer:has(#view-menu:not([hidden])) { max-width: 56rem; }
+.customer:has(#view-menu:not([hidden]), #view-welcome:not([hidden])) { max-width: 56rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr)); gap: 1rem; }
 .cards.big { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .cards.small { grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
-#menu-items h2 { margin: 0 0 .6rem; }
-#menu-items ul + h2 { margin-top: 1.4rem; }
+#menu-items h2, #suggested h2 { margin: 0 0 .6rem; }
+#menu-items ul + h2, #suggested ul + h2 { margin-top: 1.4rem; }
 .cards li { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
 .cards.big li { border: 3px solid var(--green); max-width: 32rem; }
 .cards img { display: block; width: 100%; height: 8.5rem; object-fit: cover; background: var(--page); }

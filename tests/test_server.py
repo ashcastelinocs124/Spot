@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -442,8 +444,6 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def give_points(self, points):
-        import sqlite3
-
         with sqlite3.connect(Path(self.dir.name) / "spot.db") as db:
             db.execute(
                 "INSERT INTO member (phone, name, points, joined_at) VALUES ('2175550142','Sam',?,0)",
@@ -627,6 +627,74 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         await self.tool("b", "add_item", {"item": "Fruit cup"})
         self.assertIn("points", (await self.tool("x", "remove_item", {"line_id": 1}))["note"])
         self.assertIn("points", self.state["notice"])
+
+    async def regular(self):
+        """Sam has had an oat latte twice."""
+        await self.give_points(60)
+        with contextlib.closing(sqlite3.connect(Path(self.dir.name) / "spot.db")) as db, db:
+            for number in (1, 2):
+                db.execute("INSERT INTO orders VALUES (?,'Sam',575,0,1,1,0)", (number,))
+                line = (number, "Latte", json.dumps(LATTE["options"]), 1, 575)
+                db.execute("INSERT INTO order_line VALUES (?,?,?,?,?)", line)
+
+    async def test_signing_in_first_shows_the_usuals(self):
+        await self.regular()
+        await self.tell("find", phone="2175550142")
+        await self.until(lambda: self.state["view"] == "welcome")
+        usual = self.state["suggested"]["usuals"][0]
+        self.assertEqual((usual["name"], usual["price"], usual["times"]), ("Latte", "$5.75", 2))
+        self.assertEqual(self.state["lines"], [])  # suggesting is not ordering
+        await self.start_voice()
+        await self.tell("voice_ready")
+        await self.until(
+            lambda: any("Hi Sam" in n and "Latte, large, oat milk" in n for n in self.fake.notes())
+        )
+        self.assertIn("past_orders", self.fake.calls[0]["session"]["instructions"])
+        self.assertNotIn("0142", json.dumps([self.fake.calls, self.fake.received]))
+        await self.tell("usual", item="Mocha")  # not one of theirs
+        await self.tell("usual", item="Latte")
+        await self.until(lambda: self.state["lines"])
+        line = self.state["lines"][0]
+        self.assertEqual((line["options"], self.state["total"]), (LATTE["options"], "$5.75"))
+        await self.tell("review")  # already a member, so straight to the points question
+        await self.until(lambda: self.state["view"] == "points")
+
+    async def test_saying_a_number_first_offers_the_usual(self):
+        await self.regular()
+        await self.start_voice()
+        self.assertEqual(self.state["view"], "start")  # the number box stays up during the call
+        out = await self.tool("m", "find_member", {"phone": "2175550142"})
+        self.assertIn("their usual: Latte, large, oat milk", out["next"])
+        self.assertEqual(out["past_orders"]["usuals"][0]["options"], LATTE["options"])
+        self.assertEqual((self.state["view"], self.state["lines"]), ("welcome", []))
+
+    async def test_closing_the_wrong_profile_hides_its_orders(self):
+        await self.regular()
+        await self.tell("find", phone="2175550142")
+        await self.until(lambda: self.state["view"] == "welcome")
+        await self.tell("not_me")
+        await self.until(lambda: self.state["view"] == "start")
+        self.assertEqual((self.state["member"], self.state["suggested"]), (None, None))
+        await self.tell("usual", item="Latte")
+        await self.tell("add", item="Fruit cup")
+        await self.until(lambda: self.state["lines"])
+        self.assertEqual([l["name"] for l in self.state["lines"]], ["Fruit cup"])
+        await self.tell("review")
+        await self.until(lambda: self.state["view"] == "member")
+
+    async def test_new_order_forgets_the_suggestions(self):
+        await self.regular()
+        await self.tell("find", phone="2175550142")
+        await self.until(lambda: self.state["view"] == "welcome")
+        await self.tell("new_order")
+        await self.until(lambda: self.state["view"] == "start")
+        await self.tell("order")
+        await self.until(lambda: self.state["view"] == "order")
+
+    async def test_unknown_number_at_the_start(self):
+        await self.tell("find", phone="3125550199")
+        await self.until(lambda: any(e["type"] == "find_error" for e in self.seen))
+        self.assertIn("when you finish", next(e for e in self.seen if e["type"] == "find_error")["text"])
 
     async def test_greeting(self):
         await self.start_voice()

@@ -35,6 +35,27 @@
     <section id="view-start">
       <h1 tabindex="-1">Hi, welcome to Spot Cafe! What can I get you?</h1>
       <p>Tell Spot what you'd like, or ask what we have. You can also type below.</p>
+      <div class="box">
+        <h2>Been here before?</h2>
+        <p>Enter your phone number to see your usuals and your points.</p>
+        <form class="type" id="sign-in" novalidate>
+          <div>
+            <label for="start-phone">Phone number (optional)</label>
+            <input id="start-phone" type="tel" autocomplete="tel" maxlength="20" aria-describedby="start-phone-error start-phone-use">
+            <p class="error" id="start-phone-error" role="alert"></p>
+          </div>
+          <button id="sign-in-go">Show my usuals</button>
+        </form>
+        <p class="hint" id="start-phone-use">A number you type stays on this computer. Your first name, points and usual items go to OpenAI so Spot can suggest things. Not a member? You can join when you finish your order.</p>
+      </div>
+    </section>
+
+    <section id="view-welcome" hidden>
+      <h1 tabindex="-1" id="welcome-title"></h1>
+      <div class="row between"><p id="welcome-points"></p><button type="button" class="not-me">Not you?</button></div>
+      <div id="suggested"></div>
+      <p class="hint">Pictures are examples.</p>
+      <p class="total"><span id="welcome-count"></span><span id="welcome-total"></span></p>
     </section>
 
     <section id="view-menu" hidden>
@@ -80,7 +101,7 @@
           <button type="button" id="join-cancel">I'm already a member</button>
         </div>
       </form>
-      <p class="hint" id="phone-use">We only use it to find your points.</p>
+      <p class="hint" id="phone-use">We only use it to find your points and past orders.</p>
       <div class="row">
         <button type="button" id="join-open">Join, it's free</button>
         <button type="button" id="skip">Skip</button>

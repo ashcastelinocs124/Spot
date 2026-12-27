@@ -1,5 +1,6 @@
 "use strict";
-const VIEWS = ["start", "menu", "order", "member", "points", "confirm", "placed"];
+const PHONES = ["start-phone", "find-phone", "join-phone"];
+const VIEWS = ["start", "welcome", "menu", "order", "member", "points", "confirm", "placed"];
 let state = null;
 let call = null;          // {pc, mic, audio, ready} while a voice call is open
 let starting = false;     // between pressing Start talking and the call opening
@@ -26,8 +27,9 @@ socket.onmessage = (message) => {
   else if (event.type === "hangup") endCall();
   else if (event.type === "answer_needed" && !call) $("text").focus();
   else if (event.type === "find_error") {
-    fieldOk("find-phone", false, event.text);
-    $("find-phone").focus();
+    const field = state.view === "start" ? "start-phone" : "find-phone";
+    fieldOk(field, false, event.text);
+    $(field).focus();
   } else if (event.type === "cleared") clearConversation();
 };
 socket.onclose = () => {
@@ -76,18 +78,21 @@ function showJoin(open) {
 
 function menuCard(item, small) {
   const facts = [];
+  const choices = Object.values(item.options || {});
+  const about = item.times ? sentence(choices) : item.like ? `Similar to the ${item.like}` : item.description;
   if (item.allergens.length) facts.push(`Contains ${item.allergens.join(", ")}`);
   if (item.allergens_depend_on.length) facts.push(`Allergens depend on ${item.allergens_depend_on.join(" and ")} choice`);
+  if (item.times) facts.push(item.times === 1 ? "Ordered once" : `Ordered ${item.times} times`);
   return el("li", { class: item.sold_out ? "out" : "" },
     el("img", { src: item.picture, alt: `Picture of ${item.name}`, width: 600, height: 400 }),
     el("div", {},
       el("span", { class: "name" }, item.name),
       el("span", { class: "price" }, item.price),
-      small ? "" : el("span", { class: "detail" }, item.description),
+      small ? "" : el("span", { class: "detail" }, about),
       el("span", { class: "detail" }, facts.join(". "))),
     item.sold_out ? el("strong", {}, "Sold out today") : el("button", {
-      type: "button", "aria-label": `Add ${item.name}`, "data-key": `add-${item.name}`, disabled: state.offline,
-      onclick: () => { announceTotal = true; send("add", { item: item.name }); },
+      type: "button", "aria-label": `Add ${[item.name, ...choices].join(", ")}`, "data-key": `add-${item.name}`, disabled: state.offline,
+      onclick: () => { announceTotal = true; send(item.times ? "usual" : "add", { item: item.name }); },
     }, "Add"));
 }
 
@@ -99,6 +104,16 @@ function menuCards({ items, named }) {
   return [
     el("h2", {}, "Spot mentioned"), cards(named.map((name) => items.find((i) => i.name === name)), "big"),
     ...(rest.length ? [el("h2", {}, "Everything else"), cards(rest, "small")] : []),
+  ];
+}
+
+/** Suggestions for a member who has signed in. */
+function suggestedCards({ usuals, similar, popular }) {
+  const group = (title, list) => !list.length ? []
+    : [el("h2", {}, title), el("ul", { class: "cards" }, ...list.map((i) => menuCard(i, false)))];
+  return [
+    ...group(usuals.some((i) => i.times > 1) ? "Your usuals" : "You had before", usuals),
+    ...group("You might also like", similar), ...group("Popular here", popular),
   ];
 }
 
@@ -116,7 +131,16 @@ function render(next) {
   $("menu-toggle").textContent = state.view === "menu" ? "Close menu" : "View menu";
   $("retry").hidden = !state.offline;
 
-  if (state.view === "menu") {
+  if (state.view === "start") {
+    $("start-phone").disabled = $("sign-in-go").disabled = state.offline;
+  } else if (state.view === "welcome") {
+    $("welcome-title").textContent = `Welcome back, ${state.member.name}!`;
+    $("welcome-points").textContent = `You have ${state.member.points} points.`;
+    kept = refill($("suggested"), suggestedCards(state.suggested));
+    $("welcome-count").textContent = `Your order: ${count} ${count === 1 ? "item" : "items"}`;
+    $("welcome-total").textContent = state.total;
+    $("start-phone").value = "";
+  } else if (state.view === "menu") {
     const { section, tags } = state.menu;
     const title = { drinks: "Drinks", food: "Food", both: "Menu" }[section];
     $("menu-title").textContent = tags.length ? `${title}: ${tags.join(", ")}` : title;
@@ -167,16 +191,16 @@ function render(next) {
     const points = state.placed.points;
     $("placed-points").textContent = !points ? "" : `You ${points.used ? `used ${points.used} points and ` : ""}`
       + `earned ${points.earned}. You now have ${points.balance} points.`;
-    for (const id of ["find-phone", "join-name", "join-phone"]) $(id).value = "";
+    for (const id of [...PHONES, "join-name"]) $(id).value = "";
     $("name").value = "";
   }
 
   const voice = state.mode === "voice";
-  $("review").hidden = !count || !["order", "menu"].includes(state.view);
+  $("review").hidden = !count || !["order", "menu", "welcome"].includes(state.view);
   $("review").disabled = state.offline;
   $("talk").hidden = voice || state.view === "placed";
   $("talk").disabled = state.offline;
-  $("talk").classList.toggle("go", state.view === "start");
+  $("talk").classList.toggle("go", ["start", "welcome"].includes(state.view) && !count);
   $("talk").textContent = starting ? "Connecting…" : "Start talking";
   $("type").hidden = state.view === "placed";
   $("text").disabled = $("send").disabled = state.offline;
@@ -221,7 +245,7 @@ function showLine({ id, role, text }) {
 }
 
 function clearConversation() {
-  for (const id of ["find-phone", "join-name", "join-phone", "name"]) $(id).value = "";
+  for (const id of [...PHONES, "join-name", "name"]) $(id).value = "";
   $("history").replaceChildren();
   $("history").hidden = $("history-toggle").hidden = true;
   $("history-toggle").setAttribute("aria-expanded", "false");
@@ -344,6 +368,11 @@ $("find").onsubmit = (event) => {
   event.preventDefault();
   if (phoneOk("find-phone")) go("find", { phone: $("find-phone").value });
   else $("find-phone").focus();
+};
+$("sign-in").onsubmit = (event) => {
+  event.preventDefault();
+  if (phoneOk("start-phone")) go("find", { phone: $("start-phone").value });
+  else $("start-phone").focus();
 };
 $("join").onsubmit = (event) => {
   event.preventDefault();

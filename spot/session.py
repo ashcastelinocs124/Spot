@@ -9,6 +9,7 @@ import time
 from .agent import Agent, AgentUnavailable, build_instructions, build_tools
 from .live import LiveAgent
 from .shop import REWARDS, Cart, OrderError, clean_name, clean_phone, money, named_in, picture
+from .suggest import suggest
 
 log = logging.getLogger("spot")
 DROPPED = "The call dropped. Your order is still here."
@@ -40,6 +41,7 @@ MESSAGES = {
     "retry": {},
     "text": {"text": str},
     "add": {"item": str},
+    "usual": {"item": str},
     "quantity": {"line": int, "quantity": int},
     "remove": {"line": int},
     "menu": {"section": str},
@@ -65,7 +67,7 @@ class Session:
         self.live = live  # make voice calls with GPT-Live
         self.cart = Cart(shop)
         self.version = 0  # goes up when the order changes, so a stale click can't place it
-        self.view = "start"  # start, order, menu, member, points, confirm, placed
+        self.view = "start"  # start, welcome, order, menu, member, points, confirm, placed
         self.menu = {"section": "both", "tags": [], "named": []}  # named: items Spot just talked about
         self.hang_up_at = None  # set once an order is placed during a call
         self.last_reply = None  # the reply Spot was giving when the order was placed
@@ -78,6 +80,7 @@ class Session:
         self.failures = 0
         self.greeted = False
         self.loyalty_done = False  # they gave a number, joined, or said no
+        self.suggested = None  # what to offer a member who has signed in
         self.finishing = False  # they want nothing else
         self.served = False  # an order was placed, so the next edit starts a new one
         self.clear_page = False
@@ -97,34 +100,7 @@ class Session:
         if self.view == "menu":
             menu = {
                 **self.menu,
-                "items": [
-                    {
-                        k: i[k]
-                        for k in (
-                            "name",
-                            "section",
-                            "description",
-                            "allergens",
-                            "allergens_depend_on",
-                            "sold_out",
-                        )
-                    }
-                    | {
-                        "price": (
-                            "from "
-                            if any(
-                                c["price_cents"]
-                                for o in i["options"].values()
-                                if o["required"]
-                                for c in o["choices"]
-                            )
-                            else ""
-                        )
-                        + money(i["price_cents"]),
-                        "picture": f"/static/menu/{picture(i)}",
-                    }
-                    for i in self.shop.menu(self.menu["section"], self.menu["tags"])
-                ],
+                "items": [self._card(i) for i in self.shop.menu(self.menu["section"], self.menu["tags"])],
             }
         placed, member, reward = self.cart.placed, self.cart.member, self.cart.reward
         await self._send(
@@ -136,6 +112,7 @@ class Session:
                 "offline": self.offline,
                 "notice": self.notice,
                 "menu": menu,
+                "suggested": self._suggested_cards() if self.view == "welcome" else None,
                 "version": self.version,
                 "name": self.cart.name,
                 "lines": [
@@ -161,6 +138,41 @@ class Session:
                 },
             }
         )
+
+    def _card(self, i):
+        keys = ("name", "section", "description", "allergens", "allergens_depend_on", "sold_out")
+        required = [c for o in i["options"].values() if o["required"] for c in o["choices"]]
+        varies = any(c["price_cents"] for c in required)
+        return {k: i[k] for k in keys} | {
+            "price": ("from " if varies else "") + money(i["price_cents"]),
+            "picture": f"/static/menu/{picture(i)}",
+        }
+
+    def _suggested_cards(self):
+        s = self.suggested
+        return {
+            "usuals": [
+                self._card(self.shop.find(u["name"]))
+                | {k: u[k] for k in ("options", "allergens", "times")}
+                | {"price": money(u["unit_cents"]), "allergens_depend_on": []}
+                for u in s["usuals"]
+            ],
+            "similar": [self._card(i) | {"like": i["like"]} for i in s["similar"]],
+            "popular": [self._card(i) for i in s["popular"]],
+        }
+
+    def _known(self):
+        """What the model is told about a member's past orders."""
+        s = self.suggested
+        return s and {
+            "usuals": [
+                {"item": u["name"], "options": u["options"], "price": money(u["unit_cents"])}
+                | {"contains": u["allergens"], "times_ordered": u["times"]}
+                for u in s["usuals"]
+            ],
+            "new_to_them": [i["name"] for i in s["similar"]],
+            "popular_here": [i["name"] for i in s["popular"]],
+        }
 
     def _offer(self, reward):
         line = self.cart.reward_line(reward)
@@ -217,7 +229,7 @@ class Session:
 
     async def _show_named(self, text):
         """Put the items Spot is talking about at the top of the menu."""
-        if self.view == "order":  # two suggestions or more means they are browsing again
+        if self.view in ("start", "order"):  # two suggestions or more means they are browsing again
             ordered = {l["name"] for l in self.cart.lines}
             items = [i for i in self.shop.menu() if i["name"] not in ordered and not i["sold_out"]]
             named = named_in(text, [i["name"] for i in self.shop.menu()])
@@ -292,7 +304,7 @@ class Session:
             self.view = view
             self.finishing = view == "confirm"
         if self.served and not self.cart.placed:  # the next order may be for someone else
-            self.served, self.loyalty_done, self.joining = False, False, None
+            self.served, self.loyalty_done, self.joining, self.suggested = False, False, None, None
             self.hang_up_at = None
             self.history, self.clear_page = [], True
         result = {"order": self.cart.summary()}
@@ -372,15 +384,29 @@ class Session:
         self.cart.set_member(member)
         self.loyalty_done, self.joining = True, None
         self.version += 1
+        self.suggested = suggest(self.shop, member["id"])
+        following = "Carry on with the order."
         if self.finishing and self.cart.lines:
             following = self._step()
-        else:
-            following = "Carry on with the order."
+        elif not self.cart.lines and not self.cart.placed and any(self.suggested.values()):
+            self.view = "welcome"
+            following = self._welcome()
         return f"First say: welcome back, {member['name']}, you have {member['points']} points. {following}"
+
+    def _welcome(self):
+        if not self.suggested["usuals"]:
+            return "Then ask what they would like. The screen shows what is popular here."
+        first = self.suggested["usuals"][0]
+        what = ", ".join([first["name"], *first["options"].values()])
+        ask = "their usual" if first["times"] > 1 else "what they had before"
+        return (
+            f"Then ask if they would like {ask}: {what}. It is on screen and not in the order yet. "
+            "After a clear yes, call add_item with exactly those options. If they want something else, help with that."
+        )
 
     def _member_result(self, member):
         following = self._open_member(member)
-        return {"next": following, **self.cart.summary()}
+        return {"next": following, "past_orders": self._known(), **self.cart.summary()}
 
     def _tool_finish_order(self):
         return {"next": self._step(), "order": self.cart.summary()}
@@ -405,7 +431,9 @@ class Session:
         return {"next": self._step() if self.cart.lines else "Carry on with the order."}
 
     def _no_member(self):
-        self.loyalty_done, self.joining = True, None
+        self.loyalty_done, self.joining, self.suggested = True, None, None
+        if self.view == "welcome":
+            self.view = "order" if self.cart.lines else "start"
         if self.cart.member and not self.cart.placed:  # it was the wrong profile
             self.cart.clear_member()
             self.version += 1
@@ -458,7 +486,8 @@ class Session:
             agent = kind(self.http, self.key, self.base_url, self)
             recent = [h for h in self.history if h["text"]][-HISTORY:]
             step = self._step() if self._mid_step() else ""
-            setup = build_instructions(self.shop, self.cart.summary(), recent, step), build_tools(self.shop)
+            order = self.cart.summary() | {"past_orders": self._known()}
+            setup = build_instructions(self.shop, order, recent, step), build_tools(self.shop)
             try:
                 if sdp is None:
                     await agent.connect_text(*setup)
@@ -472,8 +501,6 @@ class Session:
             self.mode = "text" if sdp is None else "voice"
             self._active()
             if sdp is not None:
-                if self.view == "start":
-                    self.view = "order"
                 await self._send({"type": "answer", "sdp": answer})
             await self.push()
             return True
@@ -569,6 +596,11 @@ class Session:
                 await self.agent.note(
                     f"The customer can hear you now. Carry on from here: {self._step()}", True
                 )
+            elif self.view == "welcome" and not said and not self.cart.lines:
+                await self.agent.say(
+                    f"The customer can hear you now. Say: Hi {self.cart.member['name']}, welcome back to Spot Cafe! "
+                    + self._welcome()
+                )
             else:
                 await self.agent.say(
                     "The customer can hear you now. Pick up where you left off, in one sentence."
@@ -615,6 +647,13 @@ class Session:
                 True,
             )
 
+    async def _on_usual(self, item):
+        usual = next((u for u in (self.suggested or {}).get("usuals", ()) if u["name"] == item), None)
+        if usual:
+            self.cart.add(item, usual["options"])
+            self._changed()
+            await self._note(f"The customer pressed Add on their usual {item}. It is in the order.")
+
     async def _on_quantity(self, line, quantity):
         self.cart.change(line, None, quantity)
         self._changed()
@@ -633,7 +672,11 @@ class Session:
 
     async def _on_order(self):
         await self._leave_confirm()
-        self.view = "placed" if self.cart.placed else "order"
+        if self.cart.placed:
+            self.view = "placed"
+        else:  # with nothing ordered yet, their suggestions are more use than an empty order
+            fresh = self.suggested and any(self.suggested.values()) and not self.cart.lines
+            self.view = "welcome" if fresh else "order"
 
     async def _leave_confirm(self):
         if self.view == "confirm":
@@ -650,7 +693,8 @@ class Session:
         try:
             member = self.shop.find_member(phone)
         except OrderError as e:
-            text = f"{e} Check the number, or join for free."
+            joining = "join for free" if self.view == "member" else "join when you finish your order"
+            text = f"{e} Check the number, or {joining}."
             return await self._send({"type": "find_error", "text": text})
         await self._typed_member(member)
 
@@ -663,7 +707,7 @@ class Session:
         following = self._open_member(member)
         await self._note(
             f"The customer typed their loyalty number. They are {member['name']} with "
-            f"{member['points']} points. {following}",
+            f"{member['points']} points. Their past orders: {json.dumps(self._known())}. {following}",
             True,
         )
 
@@ -674,11 +718,11 @@ class Session:
     async def _on_not_me(self):
         if self.cart.placed:
             return
+        signing_in = self.view == "welcome"
         self._no_member()
         self.loyalty_done = False
-        await self._note(
-            f"The customer said that profile is not theirs, so it was closed. {self._step()}", True
-        )
+        following = "Ask what they would like." if signing_in else self._step()
+        await self._note(f"The customer said that profile is not theirs, so it was closed. {following}", True)
 
     async def _on_reward(self, choice):
         self.cart.ask_points()
@@ -719,5 +763,6 @@ class Session:
         await self._end_agent()
         self.cart, self.history, self.view = Cart(self.shop), [], "start"
         self.loyalty_done, self.finishing, self.joining, self.served = False, False, None, False
+        self.suggested = None
         self._changed()
         await self._send({"type": "cleared"})

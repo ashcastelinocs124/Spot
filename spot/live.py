@@ -32,7 +32,7 @@ Backend tools:
 Delegate to the backend when:
 - The customer names an item, a size, a milk or any other choice, or changes something.
 - The customer asks what there is, or anything about an item, a price or an allergy.
-- The customer says they are done, gives a name or phone number, or answers a question about loyalty, points
+- The customer asks for their usual, says they are done, gives a name or phone number, or answers a question about loyalty, points
   or placing the order. This includes "yes", "no", "maybe" and "hang on".
 
 Do not delegate when:

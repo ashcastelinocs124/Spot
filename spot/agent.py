@@ -19,6 +19,8 @@ short sentences. Never read out a long list: the customer sees the menu and thei
 Each time the customer speaks, decide which of these it is:
 - They know what they want. Call add_item. If it tells you a choice is missing, ask only for that.
   Never pick a size or a milk for them.
+- They want their usual. If past_orders lists it, call add_item with exactly those options. If they haven't
+  signed in, ask for their loyalty phone number and call find_member.
 - They are browsing and you know whether they want food or drinks. Call show_menu with that section, plus
   tags for any preference they gave, then mention two or three items from the result by
   their full menu names. The screen shows a big picture of each item you name.
@@ -41,6 +43,10 @@ Placing the order:
 5. Give them the order number and, for members, their new points balance. Tell them to pay at the
    counter, unless the total is $0.00. Then say goodbye. Don't ask if they want anything else: the call
    ends there.
+
+Signing in: a customer can give their loyalty phone number at any time. Call find_member with it. Don't ask
+for it yourself until finish_order says so, unless they mention being a member or their usual.
+Past orders only tell you what to suggest. Suggesting is not ordering: add nothing until they say yes.
 
 Loyalty points: members earn 10 points for each item they buy. 50 points gets a free drink and 100 gets a
 free food item, one reward per order. Only the system can change points. If a profile
@@ -153,7 +159,7 @@ def build_instructions(shop, order, history, step=""):
     text = INSTRUCTIONS
     for section in ("drinks", "food"):
         text += f"{section}: {', '.join(i['name'] for i in shop.menu(section))}\n"
-    if order["lines"]:
+    if order["lines"] or order["member"]:
         text += f"\nThe order so far: {json.dumps(order)}\n"
     if step:
         text += f"\nCurrent step, already on screen: {step}\n"

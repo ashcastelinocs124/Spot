@@ -41,8 +41,13 @@ When a customer finishes ordering, Spot asks whether they're a loyalty member, a
 not. Members are found by phone number. They earn 10 points for each item, 50 points gets a free drink, and
 100 gets a free food item. The free item earns nothing. Spot asks before using any points.
 
+Members can also sign in at the start, by typing or saying their number. They see up to three usuals, with the
+size and milk they normally choose, and similar items they haven't tried. Someone with no past orders sees the
+best sellers. Spot offers the usual but adds it only after a yes. The rules are in `spot/suggest.py`; no AI
+picks the suggestions.
+
 The numbers are at the top of `spot/shop.py`. Anyone who knows a member's phone number can see their first
-name and use their points, so a real shop should add a check, such as a texted code.
+name and usual items, and use their points, so a real shop should add a check, such as a texted code.
 
 ## Analytics
 
@@ -97,7 +102,8 @@ $0.05 a minute, plus a little for the second model. Spot turns off the microphon
 after about 90 seconds of silence.
 
 Customers' audio, and anything typed in the order box, go to OpenAI. A phone number typed in the loyalty form
-stays on this computer, but a spoken one goes to OpenAI with the audio.
+stays on this computer, but a spoken one goes to OpenAI with the audio. When a member signs in, their first
+name, points and usual items also go to OpenAI.
 
 Spot keeps orders and loyalty profiles in `data/spot.db`, and a written record of conversations in
 `data/conversations.log`. It never saves audio, and it blanks out numbers that could be part of a phone
