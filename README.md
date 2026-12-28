@@ -7,6 +7,9 @@ third shows sales, best sellers, busy hours and top customers.
 
 This is a demo. It only runs on your own computer, and customers pay at the counter.
 
+The [Spot slide deck (PDF, 24 slides)](docs/spot-deck.pdf) covers the problem, the design, the tests, the cost and
+what a real shop would still need.
+
 ## How it works
 
 ```mermaid
