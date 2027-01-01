@@ -27,3 +27,10 @@ const sentence = (words) => {
   const text = words.join(", ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
+
+/** Show or clear a field's error. True if the field is fine. */
+function fieldOk(id, good, message) {
+  $(id).setAttribute("aria-invalid", !good);
+  $(id === "find-phone" ? "find-error" : `${id}-error`).textContent = good ? "" : message;
+  return good;
+}

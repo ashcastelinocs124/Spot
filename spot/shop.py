@@ -44,7 +44,7 @@ class OrderError(Exception):
 
 
 def money(cents):
-    return f"${cents / 100:.2f}"
+    return f"${cents / 100:,.2f}"
 
 
 def _key(text):

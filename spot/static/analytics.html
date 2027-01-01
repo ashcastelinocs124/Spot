@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/dom.js" defer></script>
 <script src="/static/analytics.js" defer></script>
+<script src="/static/consultant.js" defer></script>
 </head>
 <body>
 <header>
@@ -22,6 +23,35 @@
     <button type="button" data-days="30">30 days</button>
   </div>
   <p class="sr" id="announce" role="status"></p>
+  <section class="panel consultant" aria-labelledby="consultant-title">
+    <div class="row between">
+      <div>
+        <h2 id="consultant-title">Consultant</h2>
+        <p class="hint" id="advice-about">Get 3 suggestions for your shop, based on the numbers on this page.</p>
+      </div>
+      <button type="button" class="go" id="get-advice">Get advice</button>
+    </div>
+    <p id="advice-note" hidden></p>
+    <p class="sr" id="consultant-status" role="status"></p>
+    <p class="error" id="advice-problem" role="alert"></p>
+    <ol class="advice" id="advice" hidden></ol>
+    <div id="ask-box" hidden>
+      <form class="type" id="ask" novalidate>
+        <div>
+          <label for="question">Ask about your shop</label>
+          <input id="question" type="text" autocomplete="off" required aria-describedby="question-error question-hint">
+          <p class="error" id="question-error" role="alert"></p>
+        </div>
+        <button type="submit" id="ask-go">Ask</button>
+      </form>
+      <p class="hint" id="question-hint">Up to 300 characters. Spot sends your question and shop totals to OpenAI. Customer names and phone numbers from your orders are not sent.</p>
+      <p id="ideas-label">Or pick a question to send now</p>
+      <div class="row" role="group" aria-labelledby="ideas-label" id="ideas"></div>
+      <p id="ask-wait" hidden>Thinking about your question…</p>
+      <p class="error" id="ask-problem" role="alert"></p>
+      <ol class="answers" id="answers" aria-label="Answers"></ol>
+    </div>
+  </section>
   <p class="panel" id="empty" hidden></p>
   <div id="report" hidden>
     <div class="tiles">

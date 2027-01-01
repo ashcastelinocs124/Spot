@@ -28,7 +28,7 @@ button, input { font: inherit; min-height: 2.9rem; border-radius: 8px; }
 button { font-weight: 700; padding: .5rem 1.1rem; border: 2px solid var(--green); background: var(--card); color: var(--green); cursor: pointer; }
 button.go { background: var(--green); color: #fff; }
 button:hover { text-decoration: underline; }
-button:disabled { border-color: var(--edge); background: #eef1f0; color: var(--soft); cursor: not-allowed; text-decoration: none; }
+button:disabled, button[aria-disabled="true"] { border-color: var(--edge); background: #eef1f0; color: var(--soft); cursor: not-allowed; text-decoration: none; }
 label { display: block; font-weight: 600; margin-bottom: .25rem; }
 input { width: 100%; border: 1px solid var(--edge); padding: .5rem .75rem; background: #fff; color: var(--ink); }
 input[aria-invalid="true"] { border: 2px solid var(--alert); }
@@ -126,4 +126,22 @@ th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--
 #customers { min-width: 36rem; } #customers td:nth-child(2) { width: 28%; }
 summary { cursor: pointer; color: var(--green); font-weight: 700; padding: .4rem 0; }
 table .hint { font-weight: 400; white-space: nowrap; }
+.consultant > * + * { margin-top: 1rem; }
+.consultant .between > div { flex: 1 1 14rem; }
+.consultant .error:empty { display: none; }
+.consultant h3 { margin: 0; font-size: 1.1rem; line-height: 1.3; }
+.advice { counter-reset: n; display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
+.advice > li { counter-increment: n; border: 1px solid var(--line); border-radius: 10px; padding: 1rem; display: flex; flex-direction: column; gap: .6rem; }
+.advice h3::before { content: counter(n) ". "; }
+.advice b { margin-top: auto; border-top: 1px solid var(--line); padding-top: .6rem; }
+.advice ul, .answers ul { display: grid; gap: .3rem; }
+.answers b { display: block; margin-top: .6rem; }
+.advice ul li { color: var(--soft); font-size: .95rem; font-variant-numeric: tabular-nums; }
+.advice b, .answers b { font-size: .9rem; }
+#ask-box { border-top: 1px solid var(--line); padding-top: 1rem; }
+#ask-box > * + * { margin-top: .75rem; }
+#ideas-label { font-weight: 600; }
+.answers { display: grid; gap: 1rem; }
+.answers > li { background: var(--page); border-radius: 10px; padding: 1rem; overflow-wrap: anywhere; }
+.answers p { max-width: 65ch; margin-top: .4rem; }
 @media (max-width: 40rem) { .sellers li { grid-template-columns: 3.25rem minmax(0, 1fr); gap: .2rem .8rem; } .sellers img { grid-row: 1 / 3; } .cards, .cards.small { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; } main { padding: .75rem; } .say { font-size: 1.35rem; } }

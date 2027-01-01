@@ -64,6 +64,16 @@ To see it with 60 days of made-up orders, run `uv run python -m spot --demo` and
 <http://localhost:8001/analytics>. Demo orders live in `data/demo` and are made again at each start. Your real
 orders aren't touched.
 
+### Consultant
+
+**Get advice** on the analytics page gives three things to try, based on the period you chose, and then answers
+questions. It needs at least 50 orders in the period.
+
+Spot works out every number first and lists them on a fact sheet. The AI model, `gpt-6.2-sol`, picks the facts
+that matter and says what to do about them. Spot turns down a reply that uses a digit that isn't on the sheet or in
+your question. That doesn't prove the advice is right, so treat it as ideas to test. The consultant can't change
+anything, and it doesn't know your costs, staffing or the weather. The code is in `spot/consultant.py`.
+
 ## Start it
 
 1. Install [uv](https://docs.astral.sh/uv/), then run `uv sync` in this folder.
@@ -107,6 +117,10 @@ after about 90 seconds of silence.
 Customers' audio, and anything typed in the order box, go to OpenAI. A phone number typed in the loyalty form
 stays on this computer, but a spoken one goes to OpenAI with the audio. When a member signs in, their first
 name, points and usual items also go to OpenAI.
+
+The consultant costs roughly 2 cents or less for each press of **Get advice**, also an estimate. It sends OpenAI
+shop totals, your questions and its last three answers, and asks OpenAI not to store them. Customers' names and
+phone numbers are left out, unless you type them in a question. Answers aren't saved.
 
 Spot keeps orders and loyalty profiles in `data/spot.db`, and a written record of conversations in
 `data/conversations.log`. It never saves audio, and it blanks out numbers that could be part of a phone

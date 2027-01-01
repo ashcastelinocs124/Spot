@@ -1,14 +1,18 @@
 """The web server. It only listens on this computer."""
 
 import json
+import logging
 from pathlib import Path
 
 import aiohttp
 from aiohttp import WSMsgType, web
 
+from .consultant import ENOUGH, LONGEST, REMEMBER, ConsultantError, consult, fact_sheet
 from .session import Session
 from .shop import Shop
 from .stats import PERIODS, summary
+
+log = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
@@ -116,6 +120,33 @@ def make_app(
             raise web.HTTPBadRequest(text=f"days must be one of {PERIODS}.")
         return web.json_response(summary(shop.db, int(days)))
 
+    async def consultant(request):
+        """Advice for a period, or the answer to one question about it."""
+        try:
+            asked = await request.json()
+            days, question, history = asked["days"], asked.get("question"), asked.get("history", [])
+            good = type(days) is int and days in PERIODS
+            if question is not None:
+                question = question.strip()
+                good = good and 0 < len(question) <= LONGEST
+            history = [(q[:LONGEST], a[:2000]) for q, a in history[-REMEMBER:]]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            good = False
+        if not good:
+            raise web.HTTPBadRequest(text=f"Send days, and a question of up to {LONGEST} characters.")
+        orders, facts = fact_sheet(shop.db, days)
+        if orders < ENOUGH:
+            return web.json_response({"orders": orders, "needed": ENOUGH})
+        try:
+            if not key:
+                raise ConsultantError("OPENAI_API_KEY is missing.")
+            return web.json_response(
+                await consult(request.app[http], key, base_url, facts, question, history)
+            )
+        except ConsultantError as e:
+            log.warning("Consultant: %s", e)
+            raise web.HTTPBadGateway(text="The consultant can't be reached.") from e
+
     async def set_done(request):
         try:
             done = (await request.json())["done"]
@@ -138,6 +169,7 @@ def make_app(
     app.router.add_get("/ws", customer)
     app.router.add_get("/api/orders", orders)
     app.router.add_get("/api/analytics", analytics)
+    app.router.add_post("/api/consultant", consultant)
     app.router.add_post(r"/api/orders/{number:\d{1,15}}", set_done)
     app.router.add_static("/static", STATIC)
     return app

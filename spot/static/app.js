@@ -356,12 +356,6 @@ $("join-cancel").onclick = () => { showJoin(false); $("find-phone").focus(); };
 document.querySelectorAll(".not-me").forEach((b) => { b.onclick = () => go("not_me"); });
 $("skip").onclick = () => go("skip");
 
-/** Show or clear a field's error. True if the field is fine. */
-function fieldOk(id, good, message) {
-  $(id).setAttribute("aria-invalid", !good);
-  $(id === "find-phone" ? "find-error" : `${id}-error`).textContent = good ? "" : message;
-  return good;
-}
 const phoneOk = (id) => fieldOk(id, /^1?[2-9]\d{9}$/.test($(id).value.replace(/\D/g, "")),
   "Enter a 10-digit phone number, like 217 555 0142.");
 $("find").onsubmit = (event) => {

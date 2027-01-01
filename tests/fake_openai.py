@@ -15,10 +15,21 @@ class FakeOpenAI:
         self.status = 201
         self.hangup_delay = 0
         self.script = None  # async fn(fake, event), run on each event received
+        self.replies = []  # what the consultant's model says, in order
+        self.asked = []  # body of each consultant request
         self.app = web.Application()
+        self.app.router.add_post("/v1/responses", self.respond)
         self.app.router.add_post("/v1/realtime/calls", self.call)
         self.app.router.add_post("/v1/realtime/calls/{id}/hangup", self.hangup)
         self.app.router.add_get("/v1/realtime", self.socket)
+
+    async def respond(self, request):
+        self.asked.append(await request.json())
+        if self.status >= 400:
+            return web.Response(status=self.status)
+        said = self.replies.pop(0)
+        content = [{"type": "output_text", "text": said if isinstance(said, str) else json.dumps(said)}]
+        return web.json_response({"output": [{"type": "reasoning"}, {"type": "message", "content": content}]})
 
     async def hangup(self, request):
         await asyncio.sleep(self.hangup_delay)
